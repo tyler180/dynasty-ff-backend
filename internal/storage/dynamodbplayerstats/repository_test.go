@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/tyler180/dynasty-ff-backend/internal/features/history"
@@ -86,6 +87,13 @@ func TestRepositoryReplacesSeasonAndQueriesPlayerHistory(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].GameID != "game-1" || got[0].DefenseSnapPct != 0.83 {
 		t.Fatalf("records = %+v", got)
+	}
+	// The saved free-agent list stamps these facts with the consistently read
+	// dataset version, so the facts must be read consistently too.
+	for _, query := range client.queries {
+		if query.IndexName == nil && !aws.ToBool(query.ConsistentRead) {
+			t.Fatalf("snap fact query is not consistent: %+v", query)
+		}
 	}
 }
 
