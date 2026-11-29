@@ -433,6 +433,15 @@ rising front-seven players. `position_groups` (`DL`, `LB`, `DB`) still narrows
 by group and can be combined with `positions`. The response echoes
 `age_filter`, `positions`, `position_mode` and `position_groups` when set.
 
+Each trend carries the player's `pfr_player_id` and `mfl_player_id` for
+links, and `season_points` (`points`, `games`, `points_per_game`): his
+league-scored fantasy points so far this season from MFL's `get_player_scores`
+YTD and AVG exports, as of the list's build. A free agent MFL has not scored
+has zero points. Points supplement the snap trends and never fail the build:
+when MFL's scores cannot be loaded, `points_available` is false and trends
+omit `season_points`. The saved list also keeps every scored defensive
+player's points, keyed by canonical player ID, for roster comparisons.
+
 The full rising list, every position and age with no limit, is saved to
 `free-agent-trends/<season>/<league>/latest.json` in the league data bucket,
 so filtered requests read one object instead of rebuilding. It is rebuilt at

@@ -39,6 +39,12 @@ type FreeAgentSource interface {
 	DefensiveFreeAgents(context.Context, int, string) ([]mflsync.DefensiveFreeAgent, error)
 }
 
+// SeasonScoreSource reports league-scored points so far this season for every
+// defensive player MFL has scored.
+type SeasonScoreSource interface {
+	DefensiveSeasonScores(context.Context, int, string) ([]mflsync.SeasonScore, error)
+}
+
 // ListStore keeps each league season's saved rising list as one JSON object.
 type ListStore interface {
 	// GetTrendList returns the saved list; ok is false when none is saved.
@@ -138,25 +144,43 @@ type Result struct {
 	PositionMode   string   `json:"position_mode,omitempty"`
 	// ListBuiltAt is when the full rising list these trends were filtered
 	// from was built; Saved is true when it came from the saved list.
-	ListBuiltAt time.Time    `json:"list_built_at"`
-	Saved       bool         `json:"saved"`
-	Method      string       `json:"method"`
-	Config      usage.Config `json:"config"`
-	Trends      []Trend      `json:"trends"`
+	ListBuiltAt time.Time `json:"list_built_at"`
+	Saved       bool      `json:"saved"`
+	// PointsAvailable is false when the trends carry no season points.
+	PointsAvailable bool         `json:"points_available"`
+	Method          string       `json:"method"`
+	Config          usage.Config `json:"config"`
+	Trends          []Trend      `json:"trends"`
 }
 
-// Trend is the model's trend plus the player's Pro Football Reference ID,
-// which the frontend turns into a game-log link. Embedding keeps the JSON flat.
+// Trend is the model's trend plus the player's Pro Football Reference and MFL
+// IDs, which the frontend turns into links, and his fantasy points this
+// season. Embedding keeps the JSON flat.
 type Trend struct {
 	usage.PlayerTrend
 	// PFRPlayerID is the source player ID on the player's most recent snap
 	// fact; empty when no fact carries one.
 	PFRPlayerID string `json:"pfr_player_id,omitempty"`
+	MFLPlayerID string `json:"mfl_player_id,omitempty"`
+	// SeasonPoints is nil when MFL's scores could not be loaded; a player MFL
+	// has not scored this season has zero points.
+	SeasonPoints *SeasonPoints `json:"season_points,omitempty"`
+}
+
+// SeasonPoints is a player's league-scored fantasy points so far this season,
+// as of the list's build.
+type SeasonPoints struct {
+	// MFLPlayerID is set in the saved list's league-wide table, where it links
+	// a rostered player to MFL; trends carry it on the trend itself.
+	MFLPlayerID   string  `json:"mfl_player_id,omitempty"`
+	Points        float64 `json:"points"`
+	Games         int     `json:"games"`
+	PointsPerGame float64 `json:"points_per_game"`
 }
 
 // savedListVersion changes when SavedList's shape does; a saved list with
 // another version is rebuilt rather than read.
-const savedListVersion = 1
+const savedListVersion = 2
 
 // SavedList is every rising, recently active defensive free agent for one
 // league season, before any age, position or limit filter.
@@ -178,6 +202,12 @@ type SavedList struct {
 	Method                    string         `json:"method"`
 	Config                    usage.Config   `json:"config"`
 	Trends                    []SavedTrend   `json:"trends"`
+	// PointsAvailable is false when MFL's season scores could not be loaded.
+	// SeasonPoints then is empty; otherwise it holds every defensive player
+	// MFL has scored this season, keyed by canonical player ID, so rostered
+	// players can be compared without another MFL call.
+	PointsAvailable bool                       `json:"points_available"`
+	SeasonPoints    map[player.ID]SeasonPoints `json:"season_points,omitempty"`
 }
 
 // SavedTrend keeps the birthdate so ages are computed on the day of reading.
@@ -192,6 +222,8 @@ type Service struct {
 	Snaps      history.SnapReader
 	// Schedule supplies the NFL weeks played; required unless recency is off.
 	Schedule history.ScheduleReader
+	// Scores supplies season points; nil, or a failed load, leaves them out.
+	Scores SeasonScoreSource
 	// Lists saves the full rising list; nil builds it on every request.
 	Lists ListStore
 	// Snapshots and SnapVersions mark a saved list out of date when MFL or snap
@@ -410,6 +442,7 @@ func (s Service) build(ctx context.Context, year int, leagueID string, seasons [
 	modelPlayers := make([]usage.Player, 0, len(profiles))
 	playerIDs := make([]player.ID, 0, len(profiles))
 	birthDates := make(map[player.ID]string)
+	mflIDs := make(map[player.ID]string)
 	unresolved := make([]string, 0)
 	for _, candidate := range available {
 		externalID := player.ExternalID{Provider: player.ProviderMFL, Value: candidate.MFLID}
@@ -428,6 +461,7 @@ func (s Service) build(ctx context.Context, year int, leagueID string, seasons [
 		}
 		modelPlayers = append(modelPlayers, modelPlayer)
 		playerIDs = append(playerIDs, profile.ID)
+		mflIDs[profile.ID] = candidate.MFLID
 	}
 	sort.Strings(unresolved)
 	if len(modelPlayers) == 0 {
@@ -476,6 +510,7 @@ func (s Service) build(ctx context.Context, year int, leagueID string, seasons [
 		return SavedList{}, fmt.Errorf("analyze defensive snap trends: %w", err)
 	}
 	pfrIDs := latestPFRPlayerIDs(facts)
+	seasonPoints, pointsAvailable := s.seasonPoints(ctx, year, leagueID)
 	rising := make([]SavedTrend, 0)
 	for _, trend := range report.Trends {
 		if trend.Signal != usage.SignalRising {
@@ -485,7 +520,13 @@ func (s Service) build(ctx context.Context, year int, leagueID string, seasons [
 		if _, ok := stale[id]; ok {
 			continue
 		}
-		rising = append(rising, SavedTrend{Trend: Trend{PlayerTrend: trend, PFRPlayerID: pfrIDs[id]}, BirthDate: birthDates[id]})
+		saved := SavedTrend{Trend: Trend{PlayerTrend: trend, PFRPlayerID: pfrIDs[id], MFLPlayerID: mflIDs[id]}, BirthDate: birthDates[id]}
+		if pointsAvailable {
+			points := seasonPoints[id] // zero when MFL has not scored him
+			points.MFLPlayerID = ""
+			saved.SeasonPoints = &points
+		}
+		rising = append(rising, saved)
 	}
 	return SavedList{
 		Version: savedListVersion, BuiltAt: builtAt,
@@ -494,7 +535,42 @@ func (s Service) build(ctx context.Context, year int, leagueID string, seasons [
 		PlayersWithSnapData: len(withSnaps), UnresolvedMFLPlayerIDs: unresolved,
 		ExcludedByRecency: len(stale), RecencyWindow: window,
 		Method: report.Method, Config: report.Config, Trends: rising,
+		PointsAvailable: pointsAvailable, SeasonPoints: seasonPoints,
 	}, nil
+}
+
+// seasonPoints loads MFL's season scores and keys them by canonical player.
+// Points are a supplement to the snap trends, so a failure is logged and the
+// list is built without them.
+func (s Service) seasonPoints(ctx context.Context, year int, leagueID string) (map[player.ID]SeasonPoints, bool) {
+	if s.Scores == nil {
+		return nil, false
+	}
+	scores, err := s.Scores.DefensiveSeasonScores(ctx, year, leagueID)
+	if err != nil {
+		slog.WarnContext(ctx, "load MFL season scores", "league_season", year, "league_id", leagueID, "error", err)
+		return nil, false
+	}
+	externalIDs := make([]player.ExternalID, 0, len(scores))
+	for _, score := range scores {
+		externalIDs = append(externalIDs, player.ExternalID{Provider: player.ProviderMFL, Value: score.MFLID})
+	}
+	profiles, err := s.Identities.ResolvePlayers(ctx, externalIDs)
+	if err != nil {
+		slog.WarnContext(ctx, "resolve MFL season scores", "league_season", year, "league_id", leagueID, "error", err)
+		return nil, false
+	}
+	points := make(map[player.ID]SeasonPoints, len(profiles))
+	for _, score := range scores {
+		profile, ok := profiles[player.ExternalID{Provider: player.ProviderMFL, Value: score.MFLID}]
+		if !ok {
+			continue
+		}
+		points[profile.ID] = SeasonPoints{
+			MFLPlayerID: score.MFLID, Points: score.Points, Games: score.Games, PointsPerGame: score.PointsPerGame,
+		}
+	}
+	return points, true
 }
 
 // filter applies the age, position and limit filters to a full list, in the
@@ -507,7 +583,8 @@ func (s Service) filter(list SavedList, chosen filters, saved bool) Result {
 		PlayersWithSnapData: list.PlayersWithSnapData, UnresolvedMFLPlayerIDs: list.UnresolvedMFLPlayerIDs,
 		ExcludedByRecency: list.ExcludedByRecency, RecencyWindow: list.RecencyWindow,
 		AgeFilter: chosen.age, PositionGroups: chosen.groups.list(),
-		ListBuiltAt: list.BuiltAt, Saved: saved, Method: list.Method, Config: list.Config,
+		ListBuiltAt: list.BuiltAt, Saved: saved, PointsAvailable: list.PointsAvailable,
+		Method: list.Method, Config: list.Config,
 		Trends: make([]Trend, 0, chosen.limit),
 	}
 	result.Config.AgeAsOf = today.Format(dateLayout)
