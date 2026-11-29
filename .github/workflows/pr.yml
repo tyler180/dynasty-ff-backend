@@ -178,4 +178,4 @@ jobs:
         with:
           name: dev-plan
           path: ${{ runner.temp }}/dev-plan/
-          retention-days: 1
+          retention-days: 7
