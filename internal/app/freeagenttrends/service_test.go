@@ -2,7 +2,7 @@ package freeagenttrends
 
 import (
 	"context"
-	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -86,10 +86,10 @@ func TestAnalyzeReturnsOnlyTopRisingResolvedFreeAgents(t *testing.T) {
 	if result.AvailableDefensivePlayers != 3 || result.ResolvedPlayers != 2 || result.PlayersWithSnapData != 2 {
 		t.Fatalf("result counts = %+v", result)
 	}
-	if !reflect.DeepEqual(result.UnresolvedMFLPlayerIDs, []string{"300"}) {
+	if !slices.Equal(result.UnresolvedMFLPlayerIDs, []string{"300"}) {
 		t.Fatalf("unresolved MFL IDs = %v", result.UnresolvedMFLPlayerIDs)
 	}
-	if len(snaps.queries) != 1 || !reflect.DeepEqual(snaps.queries[0].Seasons, []int{2025}) {
+	if len(snaps.queries) != 1 || !slices.Equal(snaps.queries[0].Seasons, []int{2025}) {
 		t.Fatalf("snap queries = %+v", snaps.queries)
 	}
 }
@@ -106,7 +106,7 @@ func TestAnalyzeDefaultsToThreeSeasonsEndingWithLeagueSeason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(snaps.queries) != 1 || !reflect.DeepEqual(snaps.queries[0].Seasons, []int{2024, 2025, 2026}) {
+	if len(snaps.queries) != 1 || !slices.Equal(snaps.queries[0].Seasons, []int{2024, 2025, 2026}) {
 		t.Fatalf("snap queries = %+v", snaps.queries)
 	}
 }

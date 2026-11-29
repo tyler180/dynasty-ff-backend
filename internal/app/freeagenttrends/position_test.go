@@ -2,7 +2,7 @@ package freeagenttrends
 
 import (
 	"context"
-	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -68,7 +68,7 @@ func TestAnalyzeFiltersByPositionGroup(t *testing.T) {
 			if test.wantIDs != nil {
 				sorted := append([]string(nil), ids...)
 				sort.Strings(sorted)
-				if !reflect.DeepEqual(sorted, test.wantIDs) {
+				if !slices.Equal(sorted, test.wantIDs) {
 					t.Fatalf("trends = %v, want %v", ids, test.wantIDs)
 				}
 			} else {
@@ -81,7 +81,7 @@ func TestAnalyzeFiltersByPositionGroup(t *testing.T) {
 					}
 				}
 			}
-			if !reflect.DeepEqual(result.PositionGroups, test.wantGroups) {
+			if !slices.Equal(result.PositionGroups, test.wantGroups) {
 				t.Fatalf("position groups = %v, want %v", result.PositionGroups, test.wantGroups)
 			}
 			if result.ResolvedPlayers != 4 {

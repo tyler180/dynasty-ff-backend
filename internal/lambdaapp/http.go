@@ -200,6 +200,41 @@ func decodeDefensiveFreeAgentTrendRequest(query map[string]string) (Request, err
 		}
 		request.RecencyWeeks = &weeks
 	}
+	if value := strings.TrimSpace(query["age"]); value != "" {
+		request.Age, err = strconv.Atoi(value)
+		if err != nil || request.Age < 1 || request.Age > 60 {
+			return Request{}, fmt.Errorf("age must be between 1 and 60")
+		}
+	}
+	if value := strings.ToLower(strings.TrimSpace(query["age_op"])); value != "" {
+		switch value {
+		case "lt", "lte", "gt", "gte":
+			request.AgeOp = value
+		default:
+			return Request{}, fmt.Errorf("age_op must be lt, lte, gt or gte")
+		}
+	}
+	if request.MaxAge > 0 && (request.Age > 0 || request.AgeOp != "") {
+		return Request{}, fmt.Errorf("use either max_age or age with age_op, not both")
+	}
+	if request.AgeOp != "" && request.Age == 0 {
+		return Request{}, fmt.Errorf("age_op needs an age")
+	}
+	for _, value := range strings.Split(query["positions"], ",") {
+		switch position := strings.ToUpper(strings.TrimSpace(value)); position {
+		case "":
+		case "DE", "DT", "LB", "CB", "S":
+			request.Positions = append(request.Positions, position)
+		default:
+			return Request{}, fmt.Errorf("positions must be comma-separated DE, DT, LB, CB or S")
+		}
+	}
+	if value := strings.ToLower(strings.TrimSpace(query["position_mode"])); value != "" {
+		if value != "include" && value != "exclude" {
+			return Request{}, fmt.Errorf("position_mode must be include or exclude")
+		}
+		request.PositionMode = value
+	}
 	for _, value := range strings.Split(query["position_groups"], ",") {
 		switch group := strings.ToUpper(strings.TrimSpace(value)); group {
 		case "":

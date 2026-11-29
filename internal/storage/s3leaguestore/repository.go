@@ -131,6 +131,48 @@ func (r *Repository) snapshotKeys(ctx context.Context, leagueID league.ID, franc
 	return keys, nil
 }
 
+// LatestSnapshotTime returns when the league's newest snapshot, for any
+// franchise, was observed; ok is false when the season has none. It reads
+// only the listing, using the timestamp in each snapshot's file name.
+func (r *Repository) LatestSnapshotTime(ctx context.Context, season int, leagueID string) (time.Time, bool, error) {
+	leagueSegment := strings.TrimSpace(leagueID)
+	if leagueSegment == "" || !safeSegment(leagueSegment) {
+		return time.Time{}, false, fmt.Errorf("league ID is required and cannot contain path separators")
+	}
+	if season < 2000 || season > 2100 {
+		return time.Time{}, false, fmt.Errorf("league season is invalid")
+	}
+	prefix := path.Join("snapshots", fmt.Sprintf("%d", season), leagueSegment) + "/"
+	var latest time.Time
+	var token *string
+	for {
+		output, err := r.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+			Bucket: aws.String(r.bucket), Prefix: aws.String(prefix), ContinuationToken: token,
+		})
+		if err != nil {
+			return time.Time{}, false, fmt.Errorf("list league snapshots in S3: %w", err)
+		}
+		for _, object := range output.Contents {
+			name, ok := strings.CutSuffix(path.Base(aws.ToString(object.Key)), ".json")
+			if !ok {
+				continue
+			}
+			observedAt, err := time.Parse(timestampLayout, name)
+			if err == nil && observedAt.After(latest) {
+				latest = observedAt
+			}
+		}
+		if !aws.ToBool(output.IsTruncated) {
+			break
+		}
+		if output.NextContinuationToken == nil {
+			return time.Time{}, false, fmt.Errorf("list league snapshots in S3: truncated response has no continuation token")
+		}
+		token = output.NextContinuationToken
+	}
+	return latest, !latest.IsZero(), nil
+}
+
 func (r *Repository) SnapshotAt(ctx context.Context, leagueID league.ID, franchiseID league.FranchiseID, season int, observedAt time.Time) (league.Snapshot, error) {
 	if observedAt.IsZero() {
 		return league.Snapshot{}, fmt.Errorf("snapshot observed_at is required")
@@ -189,8 +231,10 @@ func snapshotKey(leagueID league.ID, franchiseID league.FranchiseID, season int,
 	return prefix + timestampName(observedAt) + ".json", nil
 }
 
+const timestampLayout = "20060102T150405.000000000Z"
+
 func timestampName(value time.Time) string {
-	return value.UTC().Format("20060102T150405.000000000Z")
+	return value.UTC().Format(timestampLayout)
 }
 
 func safeSegment(value string) bool {

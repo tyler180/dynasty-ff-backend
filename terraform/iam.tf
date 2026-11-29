@@ -37,6 +37,7 @@ data "aws_iam_policy_document" "lambda_policy_doc" {
       "${module.backend_bucket.s3_bucket_arn}/snapshots/*",
       "${module.backend_bucket.s3_bucket_arn}/snap-counts/*",
       "${module.backend_bucket.s3_bucket_arn}/source-data/*",
+      "${module.backend_bucket.s3_bucket_arn}/free-agent-trends/*",
     ]
   }
 

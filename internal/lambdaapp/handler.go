@@ -4,6 +4,7 @@ package lambdaapp
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -70,6 +71,10 @@ type Request struct {
 	PositionGroups     []string           `json:"position_groups,omitempty"`
 	Limit              int                `json:"limit,omitempty"`
 	MaxAge             int                `json:"max_age,omitempty"`
+	Age                int                `json:"age,omitempty"`
+	AgeOp              string             `json:"age_op,omitempty"`
+	Positions          []string           `json:"positions,omitempty"`
+	PositionMode       string             `json:"position_mode,omitempty"`
 	// RecencyWeeks: nil uses the trends default, 0 turns the filter off.
 	RecencyWeeks *int `json:"recency_weeks,omitempty"`
 }
@@ -124,6 +129,10 @@ type DepthChartSyncer interface {
 
 type FreeAgentTrendAnalyzer interface {
 	Analyze(context.Context, freeagenttrends.Request) (freeagenttrends.Result, error)
+	// Rebuild refreshes a league season's saved rising list after an MFL sync.
+	Rebuild(ctx context.Context, leagueSeason int, leagueID string) (freeagenttrends.SavedList, error)
+	// RebuildForSnapSeason refreshes the saved lists that use a snap season.
+	RebuildForSnapSeason(ctx context.Context, snapSeason int) ([]string, error)
 }
 
 type Handler struct {
@@ -311,9 +320,19 @@ func (h *Handler) Handle(ctx context.Context, request Request) (Response, error)
 		if err != nil {
 			return Response{}, err
 		}
+		warnings := result.Warnings
+		// The new snapshot makes the saved free-agent list out of date; a failed
+		// rebuild leaves the next trends request to rebuild it instead.
+		if h.freeAgentTrends != nil {
+			snapshotLeague := result.Snapshot.League
+			if _, err := h.freeAgentTrends.Rebuild(ctx, snapshotLeague.Season, string(snapshotLeague.ID)); err != nil {
+				slog.WarnContext(ctx, "rebuild free-agent trend list after MFL sync", "error", err)
+				warnings = append(warnings, "free-agent trend list not rebuilt: "+err.Error())
+			}
+		}
 		return Response{
 			Action: action, Status: "stored", Snapshot: &result.Snapshot,
-			Warnings: result.Warnings, SyncedAt: &result.SyncedAt,
+			Warnings: warnings, SyncedAt: &result.SyncedAt,
 		}, nil
 	case ActionStartMFLSync:
 		if h.syncStarter == nil {
@@ -344,7 +363,14 @@ func (h *Handler) Handle(ctx context.Context, request Request) (Response, error)
 		if err != nil {
 			return Response{}, err
 		}
-		return Response{Action: action, Status: "stored", SnapCountSync: &result}, nil
+		var warnings []string
+		if h.freeAgentTrends != nil && !result.Unchanged {
+			if _, err := h.freeAgentTrends.RebuildForSnapSeason(ctx, result.Season); err != nil {
+				slog.WarnContext(ctx, "rebuild free-agent trend lists after snap-count sync", "error", err)
+				warnings = append(warnings, "free-agent trend lists not rebuilt: "+err.Error())
+			}
+		}
+		return Response{Action: action, Status: "stored", SnapCountSync: &result, Warnings: warnings}, nil
 	case ActionGetSnapCounts:
 		if h.snapCounts == nil {
 			return Response{}, fmt.Errorf("snap-count repository is not configured")
@@ -410,7 +436,8 @@ func (h *Handler) Handle(ctx context.Context, request Request) (Response, error)
 		}
 		result, err := h.freeAgentTrends.Analyze(ctx, freeagenttrends.Request{
 			Year: request.Season, LeagueID: string(request.LeagueID), Seasons: request.Seasons, Limit: request.Limit,
-			MaxAge: request.MaxAge, RecencyWeeks: request.RecencyWeeks, PositionGroups: request.PositionGroups,
+			MaxAge: request.MaxAge, Age: request.Age, AgeOp: request.AgeOp, RecencyWeeks: request.RecencyWeeks,
+			PositionGroups: request.PositionGroups, Positions: request.Positions, PositionMode: request.PositionMode,
 		})
 		if err != nil {
 			return Response{}, err

@@ -3,7 +3,7 @@ package dynamodbplayerstats
 import (
 	"context"
 	"errors"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,7 +47,7 @@ func TestSeasonScheduleRoundTripsAsOneItem(t *testing.T) {
 		{Season: 2025, Week: 1, GameID: "2025_01_DAL_PHI", GameType: "REG", Teams: []string{"DAL", "PHI"}},
 		{Season: 2025, Week: 19, GameID: "2025_19_BUF_DEN", GameType: "WC", Teams: []string{"BUF", "DEN"}},
 	}
-	if !reflect.DeepEqual(got, want) {
+	if !equalScheduledGames(got, want) {
 		t.Fatalf("games = %+v\nwant %+v", got, want)
 	}
 }
@@ -125,4 +125,11 @@ func TestSeasonSchedulesRejectsMalformedItems(t *testing.T) {
 			}
 		})
 	}
+}
+
+func equalScheduledGames(left, right []history.ScheduledGame) bool {
+	return slices.EqualFunc(left, right, func(a, b history.ScheduledGame) bool {
+		return a.Season == b.Season && a.Week == b.Week && a.GameID == b.GameID &&
+			a.GameType == b.GameType && slices.Equal(a.Teams, b.Teams)
+	})
 }

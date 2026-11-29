@@ -412,8 +412,11 @@ func (r *Repository) queryPlayer(ctx context.Context, playerID player.ID, season
 	var result []history.PlayerGameSnaps
 	var startKey map[string]types.AttributeValue
 	for {
+		// Consistent, like the dataset-state read: the saved free-agent list
+		// stamps its facts with that version, so it must not see older facts.
 		output, err := r.client.Query(ctx, &dynamodb.QueryInput{
 			TableName:              aws.String(r.tableName),
+			ConsistentRead:         aws.Bool(true),
 			KeyConditionExpression: aws.String("pk = :pk AND begins_with(sk, :prefix)"),
 			ExpressionAttributeValues: map[string]types.AttributeValue{
 				":pk": stringValue(playerKey(playerID)), ":prefix": stringValue("GAME#"),

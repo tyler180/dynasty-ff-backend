@@ -3,7 +3,7 @@ package freeagenttrends
 import (
 	"context"
 	"errors"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -117,7 +117,7 @@ func TestRecencyWindow(t *testing.T) {
 			if *got != test.want {
 				t.Fatalf("window = %+v, want %+v", *got, test.want)
 			}
-			if !reflect.DeepEqual(schedule.queries, [][]int{{2025, 2026}}) {
+			if !slices.EqualFunc(schedule.queries, [][]int{{2025, 2026}}, slices.Equal[[]int]) {
 				t.Fatalf("schedule queries = %v", schedule.queries)
 			}
 		})

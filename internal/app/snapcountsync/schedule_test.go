@@ -3,7 +3,7 @@ package snapcountsync
 import (
 	"context"
 	"errors"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +44,7 @@ func TestDeriveScheduleListsEveryGameWithBothTeams(t *testing.T) {
 		{Season: 2025, Week: 2, GameID: "2025_02_KC_LV", GameType: "REG", Teams: []string{"KC", "LV"}},
 		{Season: 2025, Week: 19, GameID: "2025_19_BUF_DEN", GameType: "WC", Teams: []string{"DEN"}},
 	}
-	if !reflect.DeepEqual(got, want) {
+	if !equalScheduledGames(got, want) {
 		t.Fatalf("schedule = %+v\nwant %+v", got, want)
 	}
 }
@@ -110,4 +110,11 @@ func TestSyncSkipsScheduleWhenSnapWriteFails(t *testing.T) {
 	if len(schedule.puts) != 0 {
 		t.Fatalf("schedule written for a week whose snaps failed to store: %+v", schedule.puts)
 	}
+}
+
+func equalScheduledGames(left, right []history.ScheduledGame) bool {
+	return slices.EqualFunc(left, right, func(a, b history.ScheduledGame) bool {
+		return a.Season == b.Season && a.Week == b.Week && a.GameID == b.GameID &&
+			a.GameType == b.GameType && slices.Equal(a.Teams, b.Teams)
+	})
 }

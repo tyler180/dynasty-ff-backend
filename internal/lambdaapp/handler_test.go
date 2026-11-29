@@ -2,6 +2,9 @@ package lambdaapp
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -48,6 +51,10 @@ type fakeAnalyzer struct{ result snapshotanalysis.Result }
 type fakeFreeAgentTrendAnalyzer struct {
 	result  freeagenttrends.Result
 	request *freeagenttrends.Request
+	// rebuilds records "season/league" for Rebuild and "snap:season" for
+	// RebuildForSnapSeason; rebuildErr fails both.
+	rebuilds   *[]string
+	rebuildErr error
 }
 
 type fakeSnapCounts struct {
@@ -110,6 +117,20 @@ func (f fakeFreeAgentTrendAnalyzer) Analyze(_ context.Context, request freeagent
 		*f.request = request
 	}
 	return f.result, nil
+}
+
+func (f fakeFreeAgentTrendAnalyzer) Rebuild(_ context.Context, season int, leagueID string) (freeagenttrends.SavedList, error) {
+	if f.rebuilds != nil {
+		*f.rebuilds = append(*f.rebuilds, fmt.Sprintf("%d/%s", season, leagueID))
+	}
+	return freeagenttrends.SavedList{}, f.rebuildErr
+}
+
+func (f fakeFreeAgentTrendAnalyzer) RebuildForSnapSeason(_ context.Context, season int) ([]string, error) {
+	if f.rebuilds != nil {
+		*f.rebuilds = append(*f.rebuilds, fmt.Sprintf("snap:%d", season))
+	}
+	return nil, f.rebuildErr
 }
 
 func (f fakeIdentitySyncer) Sync(context.Context, identitysync.Request) (identitysync.Result, error) {
@@ -438,5 +459,49 @@ func TestHandlerReturnsTopDefensiveFreeAgentTrends(t *testing.T) {
 	}
 	if captured.Year != 2026 || captured.LeagueID != "79286" || captured.Limit != 10 || len(captured.Seasons) != 3 {
 		t.Fatalf("captured request = %+v", captured)
+	}
+}
+
+func TestHandlerRebuildsFreeAgentTrendsAfterSyncs(t *testing.T) {
+	snapshot := league.Snapshot{League: league.League{ID: "79286", Season: 2026}}
+	tests := []struct {
+		name         string
+		request      Request
+		unchanged    bool
+		rebuildErr   error
+		wantRebuilds []string
+		wantWarning  string
+	}{
+		{"MFL sync rebuilds the snapshot's league", Request{Action: ActionSyncMFL, LeagueID: "79286"}, false, nil, []string{"2026/79286"}, ""},
+		{"failed MFL rebuild is a warning", Request{Action: ActionSyncMFL, LeagueID: "79286"}, false, errors.New("MFL down"), []string{"2026/79286"}, "free-agent trend list not rebuilt: MFL down"},
+		{"snap sync with new data rebuilds", Request{Action: ActionSyncSnapCounts, Season: 2025}, false, nil, []string{"snap:2025"}, ""},
+		{"unchanged snap sync skips the rebuild", Request{Action: ActionSyncSnapCounts, Season: 2025}, true, nil, nil, ""},
+		{"failed snap rebuild is a warning", Request{Action: ActionSyncSnapCounts, Season: 2025}, false, errors.New("throttled"), []string{"snap:2025"}, "free-agent trend lists not rebuilt: throttled"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			handler, err := New(&fakeSnapshots{}, &fakeIdentities{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler.WithSyncer(fakeSyncer{result: mflingest.Result{Snapshot: snapshot}})
+			snaps := &fakeSnapCounts{syncResult: snapcountsync.Result{Season: 2025, Unchanged: test.unchanged}}
+			handler.WithSnapCounts(snaps, snaps)
+			var rebuilds []string
+			handler.WithFreeAgentTrends(fakeFreeAgentTrendAnalyzer{rebuilds: &rebuilds, rebuildErr: test.rebuildErr})
+			response, err := handler.Handle(context.Background(), test.request)
+			if err != nil {
+				t.Fatalf("a rebuild must not fail the sync: %v", err)
+			}
+			if response.Status != "stored" {
+				t.Fatalf("status = %q", response.Status)
+			}
+			if !slices.Equal(rebuilds, test.wantRebuilds) {
+				t.Fatalf("rebuilds = %v, want %v", rebuilds, test.wantRebuilds)
+			}
+			if test.wantWarning == "" && len(response.Warnings) != 0 || test.wantWarning != "" && !slices.Contains(response.Warnings, test.wantWarning) {
+				t.Fatalf("warnings = %v, want %q", response.Warnings, test.wantWarning)
+			}
+		})
 	}
 }
