@@ -201,7 +201,7 @@ func TestCompareFailures(t *testing.T) {
 		request Request
 		wantErr string
 	}{
-		{"season", nil, Request{Season: 1999, LeagueID: "79286", FranchiseID: "0005"}, "season must be between"},
+		{"season before snap data", nil, Request{Season: 2011, LeagueID: "79286", FranchiseID: "0005"}, "season must be between 2012 and 2100"},
 		{"franchise", nil, Request{Season: 2026, LeagueID: "79286", FranchiseID: " "}, "league and franchise IDs are required"},
 		{"snapshot", func(_ *Service, s *fakeSnapshots, _ *fakeSnaps) { s.err = errors.New("no snapshot") }, Request{}, "load latest league snapshot: no snapshot"},
 		{"profile", func(s *Service, _ *fakeSnapshots, _ *fakeSnaps) {
@@ -225,5 +225,20 @@ func TestCompareFailures(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, test.wantErr)
 			}
 		})
+	}
+}
+
+func TestCompareNeverQueriesBeforeTheSnapFeed(t *testing.T) {
+	for season, want := range map[int][]int{2012: {2012}, 2013: {2012, 2013}, 2014: {2012, 2013, 2014}} {
+		service, _, snaps := testService()
+		if _, err := service.Compare(context.Background(), Request{Season: season, LeagueID: "79286", FranchiseID: "0005"}); err != nil {
+			t.Fatalf("season %d: %v", season, err)
+		}
+		if len(snaps.queries) != 1 || !slices.Equal(snaps.queries[0].Seasons, want) {
+			t.Fatalf("season %d snap seasons = %+v, want %v", season, snaps.queries, want)
+		}
+		if err := snaps.queries[0].Validate(); err != nil {
+			t.Fatalf("season %d query is invalid: %v", season, err)
+		}
 	}
 }

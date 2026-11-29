@@ -475,6 +475,7 @@ func TestHTTPHandlerParsesDefensiveRosterComparison(t *testing.T) {
 		{"no franchise", map[string]string{"season": "2026", "league_id": "79286"}, 400},
 		{"no league", map[string]string{"season": "2026", "franchise_id": "0005"}, 400},
 		{"bad season", map[string]string{"season": "next", "league_id": "79286", "franchise_id": "0005"}, 400},
+		{"season before snap data", map[string]string{"season": "2011", "league_id": "79286", "franchise_id": "0005"}, 400},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

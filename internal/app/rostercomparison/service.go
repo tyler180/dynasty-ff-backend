@@ -84,14 +84,17 @@ var defensiveGroups = map[string]string{
 	"CB": "DB", "DB": "DB", "S": "DB", "FS": "DB", "SS": "DB", "SAF": "DB",
 }
 
+// firstSnapSeason is the first season the snap-count feed covers.
+const firstSnapSeason = 2012
+
 var groupOrder = map[string]int{"DL": 0, "LB": 1, "DB": 2}
 
 func (s Service) Compare(ctx context.Context, request Request) (Result, error) {
 	if s.Snapshots == nil || s.Players == nil || s.Snaps == nil {
 		return Result{}, fmt.Errorf("snapshot, player and snap repositories are required")
 	}
-	if request.Season < 2000 || request.Season > 2100 {
-		return Result{}, fmt.Errorf("season must be between 2000 and 2100")
+	if request.Season < firstSnapSeason || request.Season > 2100 {
+		return Result{}, fmt.Errorf("season must be between %d and 2100", firstSnapSeason)
 	}
 	leagueID, franchiseID := strings.TrimSpace(request.LeagueID), strings.TrimSpace(request.FranchiseID)
 	if leagueID == "" || franchiseID == "" {
@@ -105,7 +108,12 @@ func (s Service) Compare(ctx context.Context, request Request) (Result, error) {
 	if s.Now != nil {
 		now = s.Now
 	}
-	seasons := []int{request.Season - 2, request.Season - 1, request.Season}
+	// The league season and the two before it, as for free agents, but never
+	// before the snap feed begins.
+	seasons := make([]int, 0, 3)
+	for season := max(request.Season-2, firstSnapSeason); season <= request.Season; season++ {
+		seasons = append(seasons, season)
+	}
 	result := Result{
 		LeagueID: leagueID, LeagueSeason: request.Season, FranchiseID: franchiseID,
 		SnapshotObservedAt: snapshot.ObservedAt, SnapSeasons: seasons, Players: []Player{},

@@ -166,8 +166,8 @@ func decodeSnapCountRequest(query map[string]string) (Request, error) {
 
 func decodeDefensiveRosterComparisonRequest(query map[string]string) (Request, error) {
 	season, err := strconv.Atoi(strings.TrimSpace(query["season"]))
-	if err != nil || season < 2000 || season > 2100 {
-		return Request{}, fmt.Errorf("season must be between 2000 and 2100")
+	if err != nil || season < 2012 || season > 2100 {
+		return Request{}, fmt.Errorf("season must be between 2012 and 2100")
 	}
 	leagueID := league.ID(strings.TrimSpace(query["league_id"]))
 	franchiseID := league.FranchiseID(strings.TrimSpace(query["franchise_id"]))
