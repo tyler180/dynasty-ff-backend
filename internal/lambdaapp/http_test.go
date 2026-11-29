@@ -464,3 +464,38 @@ func equalIntPointers(left, right *int) bool {
 	}
 	return *left == *right
 }
+
+func TestHTTPHandlerParsesDefensiveRosterComparison(t *testing.T) {
+	tests := []struct {
+		name       string
+		query      map[string]string
+		wantStatus int
+	}{
+		{"valid", map[string]string{"season": "2026", "league_id": " 79286 ", "franchise_id": "0005"}, 200},
+		{"no franchise", map[string]string{"season": "2026", "league_id": "79286"}, 400},
+		{"no league", map[string]string{"season": "2026", "franchise_id": "0005"}, 400},
+		{"bad season", map[string]string{"season": "next", "league_id": "79286", "franchise_id": "0005"}, 400},
+		{"season before snap data", map[string]string{"season": "2011", "league_id": "79286", "franchise_id": "0005"}, 400},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			actions := &recordingActionHandler{result: Response{Action: ActionDefensiveRosterComparison, Status: "ok"}}
+			handler, err := NewHTTPHandler(actions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			event := httpEvent("GET", "/v1/roster/defensive-comparison")
+			event.QueryStringParameters = test.query
+			response := handler.Handle(context.Background(), event)
+			if response.StatusCode != test.wantStatus {
+				t.Fatalf("status = %d, want %d (body %s)", response.StatusCode, test.wantStatus, response.Body)
+			}
+			if test.wantStatus == 200 {
+				got := actions.request
+				if got.Action != ActionDefensiveRosterComparison || got.Season != 2026 || got.LeagueID != "79286" || got.FranchiseID != "0005" {
+					t.Fatalf("request = %+v", got)
+				}
+			}
+		})
+	}
+}

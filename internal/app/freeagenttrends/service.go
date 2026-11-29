@@ -356,6 +356,23 @@ func (s Service) RebuildForSnapSeason(ctx context.Context, snapSeason int) ([]st
 	return rebuilt, errors.Join(failures...)
 }
 
+// SeasonPoints returns every scored defensive player's points this season,
+// keyed by canonical player ID, from the saved list; it builds and saves the
+// list when there is no current one. available is false when the list was
+// built without MFL's scores.
+func (s Service) SeasonPoints(ctx context.Context, year int, leagueID string) (points map[player.ID]SeasonPoints, available bool, err error) {
+	if s.Lists != nil {
+		if list, ok := s.savedList(ctx, year, leagueID); ok {
+			return list.SeasonPoints, list.PointsAvailable, nil
+		}
+	}
+	list, err := s.Rebuild(ctx, year, leagueID)
+	if err != nil {
+		return nil, false, err
+	}
+	return list.SeasonPoints, list.PointsAvailable, nil
+}
+
 // savedList returns the saved list when it exists, decodes, has the current
 // version and is no older than the league's newest snapshot. Read problems
 // are logged and treated as a missing list, so the caller rebuilds.
@@ -509,7 +526,7 @@ func (s Service) build(ctx context.Context, year int, leagueID string, seasons [
 	if err != nil {
 		return SavedList{}, fmt.Errorf("analyze defensive snap trends: %w", err)
 	}
-	pfrIDs := latestPFRPlayerIDs(facts)
+	pfrIDs := LatestPFRPlayerIDs(facts)
 	seasonPoints, pointsAvailable := s.seasonPoints(ctx, year, leagueID)
 	rising := make([]SavedTrend, 0)
 	for _, trend := range report.Trends {
@@ -773,9 +790,10 @@ func (g positionGroups) list() []string {
 	return list
 }
 
-// latestPFRPlayerIDs maps each player to the PFR ID on his most recent snap
-// fact, so an identity alias change resolves to the current ID.
-func latestPFRPlayerIDs(facts []history.PlayerGameSnaps) map[player.ID]string {
+// LatestPFRPlayerIDs maps each player to the PFR ID on his most recent snap
+// fact, so an identity alias change resolves to the current ID. The roster
+// comparison uses it too.
+func LatestPFRPlayerIDs(facts []history.PlayerGameSnaps) map[player.ID]string {
 	latest := make(map[player.ID]seasonWeek)
 	ids := make(map[player.ID]string)
 	for _, fact := range facts {

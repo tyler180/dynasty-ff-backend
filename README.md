@@ -456,6 +456,17 @@ overlapping rebuild corrects itself on the next request. Requests with non-defau
 built for that request alone and not saved. `list_built_at` and `saved` report
 where the trends came from.
 
+`GET /v1/roster/defensive-comparison?season=2026&league_id=79286&franchise_id=0005`
+(action `defensive_roster_comparison`) returns the franchise's rostered
+defensive players (DE, DT, LB, CB, S; active, injured reserve and taxi) from
+its latest snapshot, for comparing with rising free agents. Each player has
+the same usage-model trend the free agents have, whatever its signal, plus
+`status`, `pfr_player_id`, `mfl_player_id` and `season_points`, which come
+from the saved free-agent list's league-wide points table (building it if
+there is no current one). A player MFL has not scored this season has zero
+points and no MFL ID. `points_available` is false, and points are omitted,
+when they cannot be loaded.
+
 The model compares a raw-snap-weighted three-game baseline with the three most
 recent games. PFR's stored per-game `defense_snap_pct` is used directly in
 the weekly trend and is used to confirm that at least two recent games show a

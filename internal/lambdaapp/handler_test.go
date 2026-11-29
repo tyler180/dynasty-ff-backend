@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/tyler180/dynasty-ff-backend/internal/app/identitysync"
 	"github.com/tyler180/dynasty-ff-backend/internal/app/mflingest"
 	"github.com/tyler180/dynasty-ff-backend/internal/app/playerstatsync"
+	"github.com/tyler180/dynasty-ff-backend/internal/app/rostercomparison"
 	"github.com/tyler180/dynasty-ff-backend/internal/app/snapcountsync"
 	"github.com/tyler180/dynasty-ff-backend/internal/app/snapshotanalysis"
 	"github.com/tyler180/dynasty-ff-backend/internal/domain/league"
@@ -503,5 +505,44 @@ func TestHandlerRebuildsFreeAgentTrendsAfterSyncs(t *testing.T) {
 				t.Fatalf("warnings = %v, want %q", response.Warnings, test.wantWarning)
 			}
 		})
+	}
+}
+
+type fakeRosterComparer struct {
+	request *rostercomparison.Request
+	err     error
+}
+
+func (f fakeRosterComparer) Compare(_ context.Context, request rostercomparison.Request) (rostercomparison.Result, error) {
+	*f.request = request
+	return rostercomparison.Result{LeagueID: request.LeagueID, FranchiseID: request.FranchiseID}, f.err
+}
+
+func TestHandlerReturnsDefensiveRosterComparison(t *testing.T) {
+	handler, err := New(&fakeSnapshots{}, &fakeIdentities{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := Request{Action: ActionDefensiveRosterComparison, Season: 2026, LeagueID: "79286", FranchiseID: "0005"}
+	if _, err := handler.Handle(context.Background(), request); err == nil || !strings.Contains(err.Error(), "not configured") {
+		t.Fatalf("unconfigured err = %v", err)
+	}
+
+	var captured rostercomparison.Request
+	handler.WithRosterComparison(fakeRosterComparer{request: &captured})
+	response, err := handler.Handle(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if captured != (rostercomparison.Request{Season: 2026, LeagueID: "79286", FranchiseID: "0005"}) {
+		t.Fatalf("request = %+v", captured)
+	}
+	if response.Status != "ok" || response.DefensiveRoster == nil || response.DefensiveRoster.FranchiseID != "0005" {
+		t.Fatalf("response = %+v", response)
+	}
+
+	handler.WithRosterComparison(fakeRosterComparer{request: &captured, err: errors.New("no snapshot")})
+	if _, err := handler.Handle(context.Background(), request); err == nil || err.Error() != "no snapshot" {
+		t.Fatalf("failing comparer err = %v", err)
 	}
 }
