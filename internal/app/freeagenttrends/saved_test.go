@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tyler180/dynasty-ff-backend/internal/features/history"
 	"github.com/tyler180/dynasty-ff-backend/internal/identity/player"
 	mflsync "github.com/tyler180/dynasty-ff-backend/internal/provider/mfl"
 	"github.com/tyler180/dynasty-ff-models/usage"
@@ -374,5 +375,88 @@ func TestValidatedFiltersRejectsBadInput(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, test.wantErr)
 			}
 		})
+	}
+}
+
+type fakeSnapVersions struct {
+	versions map[int]string
+	err      error
+}
+
+func (f *fakeSnapVersions) SnapDatasetState(_ context.Context, season int) (history.SnapDatasetState, error) {
+	if f.err != nil {
+		return history.SnapDatasetState{}, f.err
+	}
+	return history.SnapDatasetState{Season: season, Version: f.versions[season]}, nil
+}
+
+func TestAnalyzeRebuildsWhenSnapDataChanged(t *testing.T) {
+	versions := &fakeSnapVersions{versions: map[int]string{2025: "v1", 2026: "w1"}}
+	lists := &fakeLists{}
+	calls := 0
+	service := savedService(lists, nil, &calls)
+	service.SnapVersions = versions
+	analyze := func() Result {
+		t.Helper()
+		result, err := service.Analyze(context.Background(), Request{Year: 2026, LeagueID: "79286"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+
+	analyze()
+	var saved SavedList
+	if err := json.Unmarshal(lists.lists["2026/79286"], &saved); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[int]string{2025: "v1", 2026: "w1"}; !reflect.DeepEqual(saved.SnapVersions, want) {
+		t.Fatalf("saved versions = %v, want %v", saved.SnapVersions, want)
+	}
+	if !analyze().Saved || calls != 1 {
+		t.Fatalf("unchanged versions should serve the saved list (MFL calls %d)", calls)
+	}
+
+	// A snap sync stored new 2025 data, and its own rebuild failed.
+	versions.versions[2025] = "v2"
+	if analyze().Saved || calls != 2 {
+		t.Fatalf("changed versions should rebuild (MFL calls %d)", calls)
+	}
+	if !analyze().Saved || calls != 2 {
+		t.Fatalf("the rebuilt list should be current again (MFL calls %d)", calls)
+	}
+
+	// A season synced for the first time also counts as a change.
+	versions.versions[2024] = "u1"
+	if analyze().Saved || calls != 3 {
+		t.Fatalf("a newly synced season should rebuild (MFL calls %d)", calls)
+	}
+
+	// When the version check itself fails, the saved list is still served.
+	versions.err = errors.New("throttled")
+	if !analyze().Saved || calls != 3 {
+		t.Fatalf("a failed version check should serve the saved list (MFL calls %d)", calls)
+	}
+}
+
+func TestBuildFailsWhenSnapVersionsCannotBeRead(t *testing.T) {
+	calls := 0
+	service := savedService(&fakeLists{}, nil, &calls)
+	service.SnapVersions = &fakeSnapVersions{err: errors.New("throttled")}
+	if _, err := service.Rebuild(context.Background(), 2026, "79286"); err == nil || !strings.Contains(err.Error(), "read 2024 snap dataset version: throttled") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRebuildReportsAFailedSave(t *testing.T) {
+	calls := 0
+	lists := &fakeLists{putErr: errors.New("access denied"), lists: map[string][]byte{"2026/79286": {1}}}
+	service := savedService(lists, nil, &calls)
+	if _, err := service.Rebuild(context.Background(), 2026, "79286"); err == nil || !strings.Contains(err.Error(), "save free-agent trend list: access denied") {
+		t.Fatalf("Rebuild err = %v", err)
+	}
+	rebuilt, err := service.RebuildForSnapSeason(context.Background(), 2026)
+	if len(rebuilt) != 0 || err == nil || !strings.Contains(err.Error(), "access denied") {
+		t.Fatalf("RebuildForSnapSeason = %v, %v; a failed save is not a rebuild", rebuilt, err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -51,6 +52,12 @@ type ListStore interface {
 // saved list built before it is out of date.
 type SnapshotClock interface {
 	LatestSnapshotTime(ctx context.Context, leagueSeason int, leagueID string) (observedAt time.Time, ok bool, err error)
+}
+
+// SnapVersionReader reports each snap season's stored dataset version, which
+// changes whenever sync_snap_counts stores new data.
+type SnapVersionReader interface {
+	SnapDatasetState(context.Context, int) (history.SnapDatasetState, error)
 }
 
 // Age comparison operators for Request.AgeOp.
@@ -154,11 +161,14 @@ const savedListVersion = 1
 // SavedList is every rising, recently active defensive free agent for one
 // league season, before any age, position or limit filter.
 type SavedList struct {
-	Version                   int            `json:"version"`
-	BuiltAt                   time.Time      `json:"built_at"`
-	LeagueID                  string         `json:"league_id"`
-	LeagueSeason              int            `json:"league_season"`
-	SnapSeasons               []int          `json:"snap_seasons"`
+	Version      int       `json:"version"`
+	BuiltAt      time.Time `json:"built_at"`
+	LeagueID     string    `json:"league_id"`
+	LeagueSeason int       `json:"league_season"`
+	SnapSeasons  []int     `json:"snap_seasons"`
+	// SnapVersions is each snap season's dataset version, read before the
+	// facts; a list whose versions no longer match the store is out of date.
+	SnapVersions              map[int]string `json:"snap_versions,omitempty"`
 	AvailableDefensivePlayers int            `json:"available_defensive_players"`
 	ResolvedPlayers           int            `json:"resolved_players"`
 	PlayersWithSnapData       int            `json:"players_with_snap_data"`
@@ -184,8 +194,10 @@ type Service struct {
 	Schedule history.ScheduleReader
 	// Lists saves the full rising list; nil builds it on every request.
 	Lists ListStore
-	// Snapshots marks a saved list out of date; nil trusts any saved list.
-	Snapshots SnapshotClock
+	// Snapshots and SnapVersions mark a saved list out of date when MFL or snap
+	// data changed after it was built; nil skips that check.
+	Snapshots    SnapshotClock
+	SnapVersions SnapVersionReader
 	// Now returns the current time; ages are computed on its UTC date. Nil uses time.Now.
 	Now func() time.Time
 }
@@ -244,15 +256,19 @@ func (s Service) Analyze(ctx context.Context, request Request) (Result, error) {
 	if list, ok := s.savedList(ctx, request.Year, request.LeagueID); ok {
 		return s.filter(list, chosen, true), nil
 	}
-	list, err := s.Rebuild(ctx, request.Year, request.LeagueID)
+	list, err := s.build(ctx, request.Year, request.LeagueID, seasons, DefaultRecencyWeeks)
 	if err != nil {
 		return Result{}, err
+	}
+	// The request is answered from the fresh build even if saving it fails.
+	if err := s.save(ctx, list); err != nil {
+		slog.WarnContext(ctx, "save free-agent trend list", "league_season", request.Year, "league_id", request.LeagueID, "error", err)
 	}
 	return s.filter(list, chosen, false), nil
 }
 
-// Rebuild builds the default rising list for a league season and saves it.
-// A failed save is logged; the built list is still returned.
+// Rebuild builds the default rising list for a league season and saves it. A
+// failed save is an error: the saved list is still the old one.
 func (s Service) Rebuild(ctx context.Context, year int, leagueID string) (SavedList, error) {
 	if s.FreeAgents == nil || s.Identities == nil || s.Snaps == nil || s.Schedule == nil {
 		return SavedList{}, fmt.Errorf("free-agent source, identity resolver, snap repository, and NFL schedule are required")
@@ -261,17 +277,24 @@ func (s Service) Rebuild(ctx context.Context, year int, leagueID string) (SavedL
 	if err != nil {
 		return SavedList{}, err
 	}
+	if err := s.save(ctx, list); err != nil {
+		return SavedList{}, err
+	}
+	return list, nil
+}
+
+func (s Service) save(ctx context.Context, list SavedList) error {
 	if s.Lists == nil {
-		return list, nil
+		return nil
 	}
 	payload, err := json.Marshal(list)
 	if err != nil {
-		return SavedList{}, fmt.Errorf("encode free-agent trend list: %w", err)
+		return fmt.Errorf("encode free-agent trend list: %w", err)
 	}
-	if err := s.Lists.PutTrendList(ctx, year, leagueID, payload); err != nil {
-		slog.WarnContext(ctx, "save free-agent trend list", "league_season", year, "league_id", leagueID, "error", err)
+	if err := s.Lists.PutTrendList(ctx, list.LeagueSeason, list.LeagueID, payload); err != nil {
+		return fmt.Errorf("save free-agent trend list: %w", err)
 	}
-	return list, nil
+	return nil
 }
 
 // RebuildForSnapSeason rebuilds every saved list whose default snap seasons
@@ -321,22 +344,56 @@ func (s Service) savedList(ctx context.Context, year int, leagueID string) (Save
 	if list.Version != savedListVersion || list.LeagueSeason != year || list.LeagueID != leagueID {
 		return SavedList{}, false
 	}
+	// When a freshness check itself fails, the list is still served: it is at
+	// worst one sync behind, and the next request checks again.
 	if s.Snapshots != nil {
 		latest, ok, err := s.Snapshots.LatestSnapshotTime(ctx, year, leagueID)
 		if err != nil {
-			// The list is still usable; it is at worst one sync behind.
 			slog.WarnContext(ctx, "check latest league snapshot", "league_season", year, "league_id", leagueID, "error", err)
 		} else if ok && list.BuiltAt.Before(latest) {
+			return SavedList{}, false
+		}
+	}
+	if s.SnapVersions != nil {
+		current, err := s.snapVersions(ctx, list.SnapSeasons)
+		if err != nil {
+			slog.WarnContext(ctx, "check snap dataset versions", "league_season", year, "league_id", leagueID, "error", err)
+		} else if !maps.Equal(current, list.SnapVersions) {
 			return SavedList{}, false
 		}
 	}
 	return list, true
 }
 
+// snapVersions reads each season's stored snap dataset version; seasons never
+// synced are left out.
+func (s Service) snapVersions(ctx context.Context, seasons []int) (map[int]string, error) {
+	versions := make(map[int]string, len(seasons))
+	for _, season := range seasons {
+		state, err := s.SnapVersions.SnapDatasetState(ctx, season)
+		if err != nil {
+			return nil, fmt.Errorf("read %d snap dataset version: %w", season, err)
+		}
+		if state.Version != "" {
+			versions[season] = state.Version
+		}
+	}
+	return versions, nil
+}
+
 // build runs the full pipeline: MFL free agents, identities, snap facts, the
 // recency window and the usage model. It keeps every rising player.
 func (s Service) build(ctx context.Context, year int, leagueID string, seasons []int, recencyWeeks int) (SavedList, error) {
 	builtAt := s.now().UTC()
+	// Versions are read before the facts, so data synced mid-build leaves the
+	// list marked out of date rather than looking current.
+	var snapVersions map[int]string
+	if s.SnapVersions != nil {
+		var err error
+		if snapVersions, err = s.snapVersions(ctx, seasons); err != nil {
+			return SavedList{}, err
+		}
+	}
 	available, err := s.FreeAgents.DefensiveFreeAgents(ctx, year, leagueID)
 	if err != nil {
 		return SavedList{}, fmt.Errorf("load MFL defensive free agents: %w", err)
@@ -432,7 +489,7 @@ func (s Service) build(ctx context.Context, year int, leagueID string, seasons [
 	}
 	return SavedList{
 		Version: savedListVersion, BuiltAt: builtAt,
-		LeagueID: leagueID, LeagueSeason: year, SnapSeasons: seasons,
+		LeagueID: leagueID, LeagueSeason: year, SnapSeasons: seasons, SnapVersions: snapVersions,
 		AvailableDefensivePlayers: len(available), ResolvedPlayers: len(modelPlayers),
 		PlayersWithSnapData: len(withSnaps), UnresolvedMFLPlayerIDs: unresolved,
 		ExcludedByRecency: len(stale), RecencyWindow: window,

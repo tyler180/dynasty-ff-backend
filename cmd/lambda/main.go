@@ -156,7 +156,7 @@ func buildHandler(ctx context.Context) (*lambdaapp.Handler, error) {
 	handler.WithFreeAgentTrends(freeagenttrends.Service{
 		FreeAgents: mflfreeagents.Source{MCPCommand: mcpCommand, Credentials: credentials},
 		Identities: identities, Snaps: snapCounts, Schedule: playerGameStats,
-		Lists: trendLists, Snapshots: snapshots,
+		Lists: trendLists, Snapshots: snapshots, SnapVersions: playerGameStats,
 	})
 	handler.WithSyncStarter(lambdaSyncStarter{
 		client: awslambda.NewFromConfig(awsConfig), functionName: os.Getenv("AWS_LAMBDA_FUNCTION_NAME"),

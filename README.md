@@ -439,9 +439,11 @@ so filtered requests read one object instead of rebuilding. It is rebuilt at
 the end of every `sync_mfl` (for that snapshot's league) and every
 `sync_snap_counts` that stored new data (for each saved list whose default
 snap seasons include the synced season). A failed rebuild becomes a sync
-warning, not a failure. A request rebuilds and saves the list itself when it
-is missing, unreadable, from an older format, or older than the league's
-newest snapshot. Requests with non-default `seasons` or `recency_weeks` are
+warning, not a failure, and a failed save counts as a failed rebuild. A
+request rebuilds and saves the list itself when it is missing, unreadable,
+from an older format, older than the league's newest snapshot, or built from
+snap data whose stored dataset version has since changed, so a failed or
+overlapping rebuild corrects itself on the next request. Requests with non-default `seasons` or `recency_weeks` are
 built for that request alone and not saved. `list_built_at` and `saved` report
 where the trends came from.
 
