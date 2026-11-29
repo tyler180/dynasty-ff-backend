@@ -13,6 +13,7 @@ import (
 	"github.com/tyler180/dynasty-ff-backend/internal/app/identitysync"
 	"github.com/tyler180/dynasty-ff-backend/internal/app/mflingest"
 	"github.com/tyler180/dynasty-ff-backend/internal/app/playerstatsync"
+	"github.com/tyler180/dynasty-ff-backend/internal/app/rostercomparison"
 	"github.com/tyler180/dynasty-ff-backend/internal/app/snapcountsync"
 	"github.com/tyler180/dynasty-ff-backend/internal/app/snapshotanalysis"
 	"github.com/tyler180/dynasty-ff-backend/internal/domain/league"
@@ -42,6 +43,7 @@ const (
 	ActionSyncDepthCharts             = "sync_depth_charts"
 	ActionGetDepthCharts              = "get_depth_charts"
 	ActionTopDefensiveFreeAgentTrends = "top_defensive_free_agent_trends"
+	ActionDefensiveRosterComparison   = "defensive_roster_comparison"
 	ActionAnalyze                     = "analyze"
 )
 
@@ -96,6 +98,7 @@ type Response struct {
 	DepthChartSync           *depthchartsync.Result          `json:"depth_chart_sync,omitempty"`
 	DepthCharts              []history.DepthChartObservation `json:"depth_charts,omitempty"`
 	DefensiveFreeAgentTrends *freeagenttrends.Result         `json:"defensive_free_agent_trends,omitempty"`
+	DefensiveRoster          *rostercomparison.Result        `json:"defensive_roster,omitempty"`
 	Analysis                 *snapshotanalysis.Result        `json:"analysis,omitempty"`
 }
 
@@ -135,6 +138,10 @@ type FreeAgentTrendAnalyzer interface {
 	RebuildForSnapSeason(ctx context.Context, snapSeason int) ([]string, error)
 }
 
+type RosterComparer interface {
+	Compare(context.Context, rostercomparison.Request) (rostercomparison.Result, error)
+}
+
 type Handler struct {
 	snapshots         leaguestore.Repository
 	identities        identity.Repository
@@ -148,6 +155,7 @@ type Handler struct {
 	depthChartSyncer  DepthChartSyncer
 	depthCharts       history.DepthChartReader
 	freeAgentTrends   FreeAgentTrendAnalyzer
+	rosterComparison  RosterComparer
 	analyzer          Analyzer
 	now               func() time.Time
 }
@@ -192,6 +200,11 @@ func (h *Handler) WithSnapCounts(syncer SnapCountSyncer, reader history.SnapRead
 
 func (h *Handler) WithFreeAgentTrends(analyzer FreeAgentTrendAnalyzer) *Handler {
 	h.freeAgentTrends = analyzer
+	return h
+}
+
+func (h *Handler) WithRosterComparison(comparer RosterComparer) *Handler {
+	h.rosterComparison = comparer
 	return h
 }
 
@@ -430,6 +443,17 @@ func (h *Handler) Handle(ctx context.Context, request Request) (Response, error)
 			return Response{}, err
 		}
 		return Response{Action: action, Status: "ok", DepthCharts: records}, nil
+	case ActionDefensiveRosterComparison:
+		if h.rosterComparison == nil {
+			return Response{}, fmt.Errorf("defensive roster comparison is not configured")
+		}
+		result, err := h.rosterComparison.Compare(ctx, rostercomparison.Request{
+			Season: request.Season, LeagueID: string(request.LeagueID), FranchiseID: string(request.FranchiseID),
+		})
+		if err != nil {
+			return Response{}, err
+		}
+		return Response{Action: action, Status: "ok", DefensiveRoster: &result}, nil
 	case ActionTopDefensiveFreeAgentTrends:
 		if h.freeAgentTrends == nil {
 			return Response{}, fmt.Errorf("defensive free-agent trend analysis is not configured")

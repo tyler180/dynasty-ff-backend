@@ -68,6 +68,8 @@ func (h *HTTPHandler) Handle(ctx context.Context, event events.APIGatewayV2HTTPR
 		request, err = decodePlayerStatsRequest(event.QueryStringParameters)
 	case http.MethodGet + " /v1/players/depth-charts":
 		request, err = decodeDepthChartRequest(event.QueryStringParameters)
+	case http.MethodGet + " /v1/roster/defensive-comparison":
+		request, err = decodeDefensiveRosterComparisonRequest(event.QueryStringParameters)
 	case http.MethodGet + " /v1/free-agents/defensive-trends":
 		request, err = decodeDefensiveFreeAgentTrendRequest(event.QueryStringParameters)
 	default:
@@ -160,6 +162,19 @@ func decodeSnapCountRequest(query map[string]string) (Request, error) {
 		return Request{}, err
 	}
 	return request, nil
+}
+
+func decodeDefensiveRosterComparisonRequest(query map[string]string) (Request, error) {
+	season, err := strconv.Atoi(strings.TrimSpace(query["season"]))
+	if err != nil || season < 2000 || season > 2100 {
+		return Request{}, fmt.Errorf("season must be between 2000 and 2100")
+	}
+	leagueID := league.ID(strings.TrimSpace(query["league_id"]))
+	franchiseID := league.FranchiseID(strings.TrimSpace(query["franchise_id"]))
+	if leagueID == "" || franchiseID == "" {
+		return Request{}, fmt.Errorf("league_id and franchise_id are required")
+	}
+	return Request{Action: ActionDefensiveRosterComparison, Season: season, LeagueID: leagueID, FranchiseID: franchiseID}, nil
 }
 
 func decodeDefensiveFreeAgentTrendRequest(query map[string]string) (Request, error) {

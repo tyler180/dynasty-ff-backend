@@ -18,6 +18,7 @@ import (
 	"github.com/tyler180/dynasty-ff-backend/internal/app/identitysync"
 	"github.com/tyler180/dynasty-ff-backend/internal/app/mflingest"
 	"github.com/tyler180/dynasty-ff-backend/internal/app/playerstatsync"
+	"github.com/tyler180/dynasty-ff-backend/internal/app/rostercomparison"
 	"github.com/tyler180/dynasty-ff-backend/internal/app/snapcountsync"
 	"github.com/tyler180/dynasty-ff-backend/internal/app/snapshotanalysis"
 	"github.com/tyler180/dynasty-ff-backend/internal/lambdaapp"
@@ -154,10 +155,14 @@ func buildHandler(ctx context.Context) (*lambdaapp.Handler, error) {
 		return nil, err
 	}
 	mflPool := mflfreeagents.Source{MCPCommand: mcpCommand, Credentials: credentials}
-	handler.WithFreeAgentTrends(freeagenttrends.Service{
+	freeAgentTrends := freeagenttrends.Service{
 		FreeAgents: mflPool, Scores: mflPool,
 		Identities: identities, Snaps: snapCounts, Schedule: playerGameStats,
 		Lists: trendLists, Snapshots: snapshots, SnapVersions: playerGameStats,
+	}
+	handler.WithFreeAgentTrends(freeAgentTrends)
+	handler.WithRosterComparison(rostercomparison.Service{
+		Snapshots: snapshots, Players: identities, Snaps: snapCounts, Points: freeAgentTrends,
 	})
 	handler.WithSyncStarter(lambdaSyncStarter{
 		client: awslambda.NewFromConfig(awsConfig), functionName: os.Getenv("AWS_LAMBDA_FUNCTION_NAME"),

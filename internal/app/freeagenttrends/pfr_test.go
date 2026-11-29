@@ -34,7 +34,7 @@ func TestLatestPFRPlayerIDs(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := latestPFRPlayerIDs(test.facts); !maps.Equal(got, test.want) {
+			if got := LatestPFRPlayerIDs(test.facts); !maps.Equal(got, test.want) {
 				t.Fatalf("ids = %v, want %v", got, test.want)
 			}
 		})
