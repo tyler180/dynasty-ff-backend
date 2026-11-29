@@ -4,7 +4,11 @@ package freeagenttrends
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -34,22 +38,62 @@ type FreeAgentSource interface {
 	DefensiveFreeAgents(context.Context, int, string) ([]mflsync.DefensiveFreeAgent, error)
 }
 
+// ListStore keeps each league season's saved rising list as one JSON object.
+type ListStore interface {
+	// GetTrendList returns the saved list; ok is false when none is saved.
+	GetTrendList(ctx context.Context, leagueSeason int, leagueID string) (payload []byte, ok bool, err error)
+	PutTrendList(ctx context.Context, leagueSeason int, leagueID string, payload []byte) error
+	// TrendListLeagues lists the leagues with a saved list for the season.
+	TrendListLeagues(ctx context.Context, leagueSeason int) ([]string, error)
+}
+
+// SnapshotClock reports when the league's newest MFL snapshot was taken. A
+// saved list built before it is out of date.
+type SnapshotClock interface {
+	LatestSnapshotTime(ctx context.Context, leagueSeason int, leagueID string) (observedAt time.Time, ok bool, err error)
+}
+
+// Age comparison operators for Request.AgeOp.
+const (
+	AgeLessThan           = "lt"
+	AgeLessThanOrEqual    = "lte"
+	AgeGreaterThan        = "gt"
+	AgeGreaterThanOrEqual = "gte"
+)
+
+// Position filter modes for Request.PositionMode.
+const (
+	PositionInclude = "include"
+	PositionExclude = "exclude"
+)
+
+// trendPositions are the MFL defensive positions the position filter accepts.
+var trendPositions = []string{"DE", "DT", "LB", "CB", "S"}
+
 type Request struct {
 	Year     int
 	LeagueID string
 	Seasons  []int
 	Limit    int
-	// MaxAge, when positive, keeps only players younger than MaxAge today.
-	// Players without a known birthdate are kept with an unknown age.
+	// MaxAge, when positive, keeps only players younger than MaxAge today. It
+	// is shorthand for Age: MaxAge, AgeOp: AgeLessThan.
 	MaxAge int
+	// Age and AgeOp keep players whose age today compares to Age as AgeOp
+	// says (lt, lte, gt or gte; lt when empty). Zero Age is no age filter.
+	// Players without a known birthdate are always kept, with an unknown age.
+	Age   int
+	AgeOp string
 	// RecencyWeeks keeps only players whose last three regular-season games
 	// all fall within the most recent RecencyWeeks NFL regular-season weeks
 	// played. Nil uses DefaultRecencyWeeks; zero disables the filter.
 	RecencyWeeks *int
 	// PositionGroups keeps only players in these groups (DL, LB, DB). Empty
-	// keeps all three. Like recency, it filters the output, so Limit counts
-	// players in the chosen groups.
+	// keeps all three.
 	PositionGroups []string
+	// Positions (DE, DT, LB, CB, S) are kept or removed as PositionMode says
+	// (include or exclude; include when empty). Empty Positions keeps all.
+	Positions    []string
+	PositionMode string
 }
 
 // RecencyWindow is the oldest NFL regular-season week a player's recent games
@@ -60,6 +104,12 @@ type RecencyWindow struct {
 	FromWeek   int `json:"from_week"`
 }
 
+// AgeFilter is the age filter a result applied.
+type AgeFilter struct {
+	Age int    `json:"age"`
+	Op  string `json:"op"`
+}
+
 type Result struct {
 	LeagueID                  string   `json:"league_id"`
 	LeagueSeason              int      `json:"league_season"`
@@ -68,16 +118,24 @@ type Result struct {
 	ResolvedPlayers           int      `json:"resolved_players"`
 	PlayersWithSnapData       int      `json:"players_with_snap_data"`
 	UnresolvedMFLPlayerIDs    []string `json:"unresolved_mfl_player_ids,omitempty"`
-	ExcludedByAge             int      `json:"excluded_by_age"`
+	// ExcludedByAge counts rising players the age filter removed.
+	ExcludedByAge int `json:"excluded_by_age"`
 	// ExcludedByRecency counts players whose recent games fall outside the
 	// window; they are left out of Trends whatever their signal.
 	ExcludedByRecency int            `json:"excluded_by_recency"`
 	RecencyWindow     *RecencyWindow `json:"recency_window,omitempty"`
+	AgeFilter         *AgeFilter     `json:"age_filter,omitempty"`
 	// PositionGroups echoes the requested groups; omitted when all are shown.
-	PositionGroups []string     `json:"position_groups,omitempty"`
-	Method         string       `json:"method"`
-	Config         usage.Config `json:"config"`
-	Trends         []Trend      `json:"trends"`
+	PositionGroups []string `json:"position_groups,omitempty"`
+	Positions      []string `json:"positions,omitempty"`
+	PositionMode   string   `json:"position_mode,omitempty"`
+	// ListBuiltAt is when the full rising list these trends were filtered
+	// from was built; Saved is true when it came from the saved list.
+	ListBuiltAt time.Time    `json:"list_built_at"`
+	Saved       bool         `json:"saved"`
+	Method      string       `json:"method"`
+	Config      usage.Config `json:"config"`
+	Trends      []Trend      `json:"trends"`
 }
 
 // Trend is the model's trend plus the player's Pro Football Reference ID,
@@ -89,14 +147,63 @@ type Trend struct {
 	PFRPlayerID string `json:"pfr_player_id,omitempty"`
 }
 
+// savedListVersion changes when SavedList's shape does; a saved list with
+// another version is rebuilt rather than read.
+const savedListVersion = 1
+
+// SavedList is every rising, recently active defensive free agent for one
+// league season, before any age, position or limit filter.
+type SavedList struct {
+	Version                   int            `json:"version"`
+	BuiltAt                   time.Time      `json:"built_at"`
+	LeagueID                  string         `json:"league_id"`
+	LeagueSeason              int            `json:"league_season"`
+	SnapSeasons               []int          `json:"snap_seasons"`
+	AvailableDefensivePlayers int            `json:"available_defensive_players"`
+	ResolvedPlayers           int            `json:"resolved_players"`
+	PlayersWithSnapData       int            `json:"players_with_snap_data"`
+	UnresolvedMFLPlayerIDs    []string       `json:"unresolved_mfl_player_ids,omitempty"`
+	ExcludedByRecency         int            `json:"excluded_by_recency"`
+	RecencyWindow             *RecencyWindow `json:"recency_window,omitempty"`
+	Method                    string         `json:"method"`
+	Config                    usage.Config   `json:"config"`
+	Trends                    []SavedTrend   `json:"trends"`
+}
+
+// SavedTrend keeps the birthdate so ages are computed on the day of reading.
+type SavedTrend struct {
+	Trend
+	BirthDate string `json:"birth_date,omitempty"`
+}
+
 type Service struct {
 	FreeAgents FreeAgentSource
 	Identities identity.BulkResolver
 	Snaps      history.SnapReader
 	// Schedule supplies the NFL weeks played; required unless recency is off.
 	Schedule history.ScheduleReader
+	// Lists saves the full rising list; nil builds it on every request.
+	Lists ListStore
+	// Snapshots marks a saved list out of date; nil trusts any saved list.
+	Snapshots SnapshotClock
 	// Now returns the current time; ages are computed on its UTC date. Nil uses time.Now.
 	Now func() time.Time
+}
+
+// filters is a validated Request's filter set.
+type filters struct {
+	limit     int
+	age       *AgeFilter
+	groups    positionGroups
+	positions map[string]struct{}
+	mode      string
+}
+
+func (s Service) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
 }
 
 func (s Service) Analyze(ctx context.Context, request Request) (Result, error) {
@@ -110,16 +217,6 @@ func (s Service) Analyze(ctx context.Context, request Request) (Result, error) {
 	if len(seasons) == 0 || len(seasons) > 10 {
 		return Result{}, fmt.Errorf("between one and ten snap seasons are required")
 	}
-	limit := request.Limit
-	if limit == 0 {
-		limit = defaultLimit
-	}
-	if limit < 1 || limit > maxLimit {
-		return Result{}, fmt.Errorf("limit must be between 1 and %d", maxLimit)
-	}
-	if request.MaxAge < 0 || request.MaxAge > 60 {
-		return Result{}, fmt.Errorf("max_age must be between 0 (no filter) and 60")
-	}
 	recencyWeeks := DefaultRecencyWeeks
 	if request.RecencyWeeks != nil {
 		recencyWeeks = *request.RecencyWeeks
@@ -130,14 +227,119 @@ func (s Service) Analyze(ctx context.Context, request Request) (Result, error) {
 	if recencyWeeks > 0 && s.Schedule == nil {
 		return Result{}, fmt.Errorf("an NFL schedule source is required for recency filtering")
 	}
-	groups, err := normalizedPositionGroups(request.PositionGroups)
+	chosen, err := validatedFilters(request)
 	if err != nil {
 		return Result{}, err
 	}
 
-	available, err := s.FreeAgents.DefensiveFreeAgents(ctx, request.Year, request.LeagueID)
+	// Only the default build is saved; any other seasons or recency window is
+	// built for this request alone.
+	if s.Lists == nil || recencyWeeks != DefaultRecencyWeeks || !slices.Equal(seasons, normalizedSeasons(request.Year, nil)) {
+		list, err := s.build(ctx, request.Year, request.LeagueID, seasons, recencyWeeks)
+		if err != nil {
+			return Result{}, err
+		}
+		return s.filter(list, chosen, false), nil
+	}
+	if list, ok := s.savedList(ctx, request.Year, request.LeagueID); ok {
+		return s.filter(list, chosen, true), nil
+	}
+	list, err := s.Rebuild(ctx, request.Year, request.LeagueID)
 	if err != nil {
-		return Result{}, fmt.Errorf("load MFL defensive free agents: %w", err)
+		return Result{}, err
+	}
+	return s.filter(list, chosen, false), nil
+}
+
+// Rebuild builds the default rising list for a league season and saves it.
+// A failed save is logged; the built list is still returned.
+func (s Service) Rebuild(ctx context.Context, year int, leagueID string) (SavedList, error) {
+	if s.FreeAgents == nil || s.Identities == nil || s.Snaps == nil || s.Schedule == nil {
+		return SavedList{}, fmt.Errorf("free-agent source, identity resolver, snap repository, and NFL schedule are required")
+	}
+	list, err := s.build(ctx, year, leagueID, normalizedSeasons(year, nil), DefaultRecencyWeeks)
+	if err != nil {
+		return SavedList{}, err
+	}
+	if s.Lists == nil {
+		return list, nil
+	}
+	payload, err := json.Marshal(list)
+	if err != nil {
+		return SavedList{}, fmt.Errorf("encode free-agent trend list: %w", err)
+	}
+	if err := s.Lists.PutTrendList(ctx, year, leagueID, payload); err != nil {
+		slog.WarnContext(ctx, "save free-agent trend list", "league_season", year, "league_id", leagueID, "error", err)
+	}
+	return list, nil
+}
+
+// RebuildForSnapSeason rebuilds every saved list whose default snap seasons
+// include snapSeason: league seasons snapSeason through snapSeason+2. It
+// returns the "season/league" lists rebuilt; one failure does not stop the
+// others, and all failures are joined into the error.
+func (s Service) RebuildForSnapSeason(ctx context.Context, snapSeason int) ([]string, error) {
+	if s.Lists == nil {
+		return nil, nil
+	}
+	var rebuilt []string
+	var failures []error
+	for year := snapSeason; year <= snapSeason+2; year++ {
+		leagues, err := s.Lists.TrendListLeagues(ctx, year)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("list saved %d free-agent trend lists: %w", year, err))
+			continue
+		}
+		for _, leagueID := range leagues {
+			if _, err := s.Rebuild(ctx, year, leagueID); err != nil {
+				failures = append(failures, fmt.Errorf("rebuild %d/%s free-agent trend list: %w", year, leagueID, err))
+				continue
+			}
+			rebuilt = append(rebuilt, fmt.Sprintf("%d/%s", year, leagueID))
+		}
+	}
+	return rebuilt, errors.Join(failures...)
+}
+
+// savedList returns the saved list when it exists, decodes, has the current
+// version and is no older than the league's newest snapshot. Read problems
+// are logged and treated as a missing list, so the caller rebuilds.
+func (s Service) savedList(ctx context.Context, year int, leagueID string) (SavedList, bool) {
+	payload, ok, err := s.Lists.GetTrendList(ctx, year, leagueID)
+	if err != nil {
+		slog.WarnContext(ctx, "read saved free-agent trend list", "league_season", year, "league_id", leagueID, "error", err)
+		return SavedList{}, false
+	}
+	if !ok {
+		return SavedList{}, false
+	}
+	var list SavedList
+	if err := json.Unmarshal(payload, &list); err != nil {
+		slog.WarnContext(ctx, "decode saved free-agent trend list", "league_season", year, "league_id", leagueID, "error", err)
+		return SavedList{}, false
+	}
+	if list.Version != savedListVersion || list.LeagueSeason != year || list.LeagueID != leagueID {
+		return SavedList{}, false
+	}
+	if s.Snapshots != nil {
+		latest, ok, err := s.Snapshots.LatestSnapshotTime(ctx, year, leagueID)
+		if err != nil {
+			// The list is still usable; it is at worst one sync behind.
+			slog.WarnContext(ctx, "check latest league snapshot", "league_season", year, "league_id", leagueID, "error", err)
+		} else if ok && list.BuiltAt.Before(latest) {
+			return SavedList{}, false
+		}
+	}
+	return list, true
+}
+
+// build runs the full pipeline: MFL free agents, identities, snap facts, the
+// recency window and the usage model. It keeps every rising player.
+func (s Service) build(ctx context.Context, year int, leagueID string, seasons []int, recencyWeeks int) (SavedList, error) {
+	builtAt := s.now().UTC()
+	available, err := s.FreeAgents.DefensiveFreeAgents(ctx, year, leagueID)
+	if err != nil {
+		return SavedList{}, fmt.Errorf("load MFL defensive free agents: %w", err)
 	}
 	externalIDs := make([]player.ExternalID, 0, len(available))
 	for _, candidate := range available {
@@ -145,11 +347,12 @@ func (s Service) Analyze(ctx context.Context, request Request) (Result, error) {
 	}
 	profiles, err := s.Identities.ResolvePlayers(ctx, externalIDs)
 	if err != nil {
-		return Result{}, fmt.Errorf("resolve MFL defensive free agents: %w", err)
+		return SavedList{}, fmt.Errorf("resolve MFL defensive free agents: %w", err)
 	}
 
 	modelPlayers := make([]usage.Player, 0, len(profiles))
 	playerIDs := make([]player.ID, 0, len(profiles))
+	birthDates := make(map[player.ID]string)
 	unresolved := make([]string, 0)
 	for _, candidate := range available {
 		externalID := player.ExternalID{Provider: player.ProviderMFL, Value: candidate.MFLID}
@@ -164,23 +367,24 @@ func (s Service) Analyze(ctx context.Context, request Request) (Result, error) {
 		}
 		if profile.BirthDate != nil {
 			modelPlayer.BirthdateUnix = profile.BirthDate.Unix()
+			birthDates[profile.ID] = profile.BirthDate.UTC().Format(dateLayout)
 		}
 		modelPlayers = append(modelPlayers, modelPlayer)
 		playerIDs = append(playerIDs, profile.ID)
 	}
 	sort.Strings(unresolved)
 	if len(modelPlayers) == 0 {
-		return Result{}, fmt.Errorf("no MFL defensive free agents resolved to canonical players")
+		return SavedList{}, fmt.Errorf("no MFL defensive free agents resolved to canonical players")
 	}
 
 	var facts []history.PlayerGameSnaps
 	for start := 0; start < len(playerIDs); start += queryBatch {
 		end := min(start+queryBatch, len(playerIDs))
 		batch, err := s.Snaps.PlayerGameSnaps(ctx, history.SnapQuery{
-			PlayerIDs: playerIDs[start:end], Seasons: seasons, PositionGroups: []string{"DL", "LB", "DB"},
+			PlayerIDs: playerIDs[start:end], Seasons: seasons, PositionGroups: defensivePositionGroups,
 		})
 		if err != nil {
-			return Result{}, fmt.Errorf("load defensive snap facts: %w", err)
+			return SavedList{}, fmt.Errorf("load defensive snap facts: %w", err)
 		}
 		facts = append(facts, batch...)
 	}
@@ -193,9 +397,9 @@ func (s Service) Analyze(ctx context.Context, request Request) (Result, error) {
 	var window *RecencyWindow
 	stale := map[player.ID]struct{}{}
 	if recencyWeeks > 0 {
-		window, err = s.recencyWindow(ctx, request.Year, recencyWeeks)
+		window, err = s.recencyWindow(ctx, year, recencyWeeks)
 		if err != nil {
-			return Result{}, err
+			return SavedList{}, err
 		}
 		stale = staleByRecency(facts, *window)
 	}
@@ -208,41 +412,184 @@ func (s Service) Analyze(ctx context.Context, request Request) (Result, error) {
 			DefenseSnapPct: fact.DefenseSnapPct,
 		})
 	}
-	now := time.Now
-	if s.Now != nil {
-		now = s.Now
-	}
-	report, err := usage.Analyze(usage.Input{
-		Players: modelPlayers, Observations: observations,
-		Config: usage.Config{MaxAge: request.MaxAge, AgeAsOf: now().UTC().Format("2006-01-02")},
-	})
+	// Ages are left to the filter, which computes them on the day of reading;
+	// the model's age filter is unused so every rising player is kept.
+	report, err := usage.Analyze(usage.Input{Players: modelPlayers, Observations: observations})
 	if err != nil {
-		return Result{}, fmt.Errorf("analyze defensive snap trends: %w", err)
+		return SavedList{}, fmt.Errorf("analyze defensive snap trends: %w", err)
 	}
 	pfrIDs := latestPFRPlayerIDs(facts)
-	top := make([]Trend, 0, limit)
+	rising := make([]SavedTrend, 0)
 	for _, trend := range report.Trends {
 		if trend.Signal != usage.SignalRising {
 			continue
 		}
-		if _, ok := stale[player.ID(trend.PlayerID)]; ok {
+		id := player.ID(trend.PlayerID)
+		if _, ok := stale[id]; ok {
 			continue
 		}
-		if !groups.includes(trend.PositionGroup) {
-			continue
-		}
-		top = append(top, Trend{PlayerTrend: trend, PFRPlayerID: pfrIDs[player.ID(trend.PlayerID)]})
-		if len(top) == limit {
-			break
-		}
+		rising = append(rising, SavedTrend{Trend: Trend{PlayerTrend: trend, PFRPlayerID: pfrIDs[id]}, BirthDate: birthDates[id]})
 	}
-	return Result{
-		LeagueID: request.LeagueID, LeagueSeason: request.Year, SnapSeasons: seasons,
+	return SavedList{
+		Version: savedListVersion, BuiltAt: builtAt,
+		LeagueID: leagueID, LeagueSeason: year, SnapSeasons: seasons,
 		AvailableDefensivePlayers: len(available), ResolvedPlayers: len(modelPlayers),
 		PlayersWithSnapData: len(withSnaps), UnresolvedMFLPlayerIDs: unresolved,
-		ExcludedByAge: report.Summary.ExcludedByAge, ExcludedByRecency: len(stale), RecencyWindow: window,
-		PositionGroups: groups.list(), Method: report.Method, Config: report.Config, Trends: top,
+		ExcludedByRecency: len(stale), RecencyWindow: window,
+		Method: report.Method, Config: report.Config, Trends: rising,
 	}, nil
+}
+
+// filter applies the age, position and limit filters to a full list, in the
+// list's ranked order. Ages are computed on today's UTC date.
+func (s Service) filter(list SavedList, chosen filters, saved bool) Result {
+	today := s.now().UTC()
+	result := Result{
+		LeagueID: list.LeagueID, LeagueSeason: list.LeagueSeason, SnapSeasons: list.SnapSeasons,
+		AvailableDefensivePlayers: list.AvailableDefensivePlayers, ResolvedPlayers: list.ResolvedPlayers,
+		PlayersWithSnapData: list.PlayersWithSnapData, UnresolvedMFLPlayerIDs: list.UnresolvedMFLPlayerIDs,
+		ExcludedByRecency: list.ExcludedByRecency, RecencyWindow: list.RecencyWindow,
+		AgeFilter: chosen.age, PositionGroups: chosen.groups.list(),
+		ListBuiltAt: list.BuiltAt, Saved: saved, Method: list.Method, Config: list.Config,
+		Trends: make([]Trend, 0, chosen.limit),
+	}
+	result.Config.AgeAsOf = today.Format(dateLayout)
+	if chosen.age != nil && chosen.age.Op == AgeLessThan {
+		result.Config.MaxAge = chosen.age.Age // the model's own name for this filter
+	}
+	if len(chosen.positions) > 0 {
+		result.Positions = orderedPositions(chosen.positions)
+		result.PositionMode = chosen.mode
+	}
+	for _, saved := range list.Trends {
+		trend := saved.Trend
+		trend.Age = ageOn(saved.BirthDate, today)
+		if !chosen.groups.includes(trend.PositionGroup) || !chosen.keepsPosition(trend.Position) {
+			continue
+		}
+		if !chosen.keepsAge(trend.Age) {
+			result.ExcludedByAge++
+			continue
+		}
+		if len(result.Trends) < chosen.limit {
+			result.Trends = append(result.Trends, trend)
+		}
+	}
+	return result
+}
+
+func validatedFilters(request Request) (filters, error) {
+	chosen := filters{limit: request.Limit}
+	if chosen.limit == 0 {
+		chosen.limit = defaultLimit
+	}
+	if chosen.limit < 1 || chosen.limit > maxLimit {
+		return filters{}, fmt.Errorf("limit must be between 1 and %d", maxLimit)
+	}
+	if request.MaxAge < 0 || request.MaxAge > 60 {
+		return filters{}, fmt.Errorf("max_age must be between 0 (no filter) and 60")
+	}
+	if request.Age < 0 || request.Age > 60 {
+		return filters{}, fmt.Errorf("age must be between 0 (no filter) and 60")
+	}
+	age, op := request.Age, strings.ToLower(strings.TrimSpace(request.AgeOp))
+	if request.MaxAge > 0 {
+		if age > 0 || op != "" {
+			return filters{}, fmt.Errorf("use either max_age or age with age_op, not both")
+		}
+		age, op = request.MaxAge, AgeLessThan
+	}
+	switch op {
+	case "":
+		op = AgeLessThan
+	case AgeLessThan, AgeLessThanOrEqual, AgeGreaterThan, AgeGreaterThanOrEqual:
+	default:
+		return filters{}, fmt.Errorf("age_op must be lt, lte, gt or gte")
+	}
+	if age > 0 {
+		chosen.age = &AgeFilter{Age: age, Op: op}
+	} else if strings.TrimSpace(request.AgeOp) != "" {
+		return filters{}, fmt.Errorf("age_op needs an age")
+	}
+
+	groups, err := normalizedPositionGroups(request.PositionGroups)
+	if err != nil {
+		return filters{}, err
+	}
+	chosen.groups = groups
+	for _, value := range request.Positions {
+		position := strings.ToUpper(strings.TrimSpace(value))
+		if position == "" {
+			continue
+		}
+		if !slices.Contains(trendPositions, position) {
+			return filters{}, fmt.Errorf("positions must be DE, DT, LB, CB or S, got %q", value)
+		}
+		if chosen.positions == nil {
+			chosen.positions = map[string]struct{}{}
+		}
+		chosen.positions[position] = struct{}{}
+	}
+	switch mode := strings.ToLower(strings.TrimSpace(request.PositionMode)); mode {
+	case "", PositionInclude:
+		chosen.mode = PositionInclude
+	case PositionExclude:
+		chosen.mode = PositionExclude
+	default:
+		return filters{}, fmt.Errorf("position_mode must be include or exclude")
+	}
+	return chosen, nil
+}
+
+// keepsAge applies the age filter. An unknown age always passes.
+func (f filters) keepsAge(age *int) bool {
+	if f.age == nil || age == nil {
+		return true
+	}
+	switch f.age.Op {
+	case AgeLessThanOrEqual:
+		return *age <= f.age.Age
+	case AgeGreaterThan:
+		return *age > f.age.Age
+	case AgeGreaterThanOrEqual:
+		return *age >= f.age.Age
+	default:
+		return *age < f.age.Age
+	}
+}
+
+func (f filters) keepsPosition(position string) bool {
+	if len(f.positions) == 0 {
+		return true
+	}
+	_, listed := f.positions[strings.ToUpper(strings.TrimSpace(position))]
+	return listed == (f.mode == PositionInclude)
+}
+
+func orderedPositions(positions map[string]struct{}) []string {
+	ordered := make([]string, 0, len(positions))
+	for _, position := range trendPositions {
+		if _, ok := positions[position]; ok {
+			ordered = append(ordered, position)
+		}
+	}
+	return ordered
+}
+
+const dateLayout = "2006-01-02"
+
+// ageOn is the whole years from a YYYY-MM-DD birthdate to the given day, or
+// nil when the birthdate is missing or unreadable.
+func ageOn(birthDate string, day time.Time) *int {
+	born, err := time.Parse(dateLayout, birthDate)
+	if err != nil {
+		return nil
+	}
+	age := day.Year() - born.Year()
+	if day.Month() < born.Month() || (day.Month() == born.Month() && day.Day() < born.Day()) {
+		age--
+	}
+	return &age
 }
 
 var defensivePositionGroups = []string{"DL", "LB", "DB"}

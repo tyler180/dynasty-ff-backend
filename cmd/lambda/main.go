@@ -31,6 +31,7 @@ import (
 	"github.com/tyler180/dynasty-ff-backend/internal/storage/dynamodbplayerstats"
 	"github.com/tyler180/dynasty-ff-backend/internal/storage/s3leaguestore"
 	"github.com/tyler180/dynasty-ff-backend/internal/storage/s3snapstore"
+	"github.com/tyler180/dynasty-ff-backend/internal/storage/s3trendstore"
 	"github.com/tyler180/dynasty-ff-backend/internal/storage/snapstore"
 )
 
@@ -148,9 +149,14 @@ func buildHandler(ctx context.Context) (*lambdaapp.Handler, error) {
 		Source: depthChartsSource, Identities: identities, Charts: playerGameStats,
 		State: playerGameStats, Archive: snapArchive,
 	}, playerGameStats)
+	trendLists, err := s3trendstore.NewFromConfig(awsConfig, bucketName)
+	if err != nil {
+		return nil, err
+	}
 	handler.WithFreeAgentTrends(freeagenttrends.Service{
 		FreeAgents: mflfreeagents.Source{MCPCommand: mcpCommand, Credentials: credentials},
 		Identities: identities, Snaps: snapCounts, Schedule: playerGameStats,
+		Lists: trendLists, Snapshots: snapshots,
 	})
 	handler.WithSyncStarter(lambdaSyncStarter{
 		client: awslambda.NewFromConfig(awsConfig), functionName: os.Getenv("AWS_LAMBDA_FUNCTION_NAME"),

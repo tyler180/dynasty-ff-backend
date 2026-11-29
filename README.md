@@ -407,10 +407,15 @@ been migrated transparently fall back to the S3 archive. When `seasons` is
 omitted, it defaults to the requested league season and the two before it, so
 the latest games are always included and the windows can span into the prior
 season early in a season;
-`limit` defaults to 10. Add `max_age` (1-60) to keep only players younger than that age
-today (UTC): `max_age=28` returns rising free agents under 28. Players with no
-birthdate in the identity table are kept with `age: null`, each trend reports
-the player's `age`, and `excluded_by_age` counts the players removed.
+`limit` defaults to 10 and counts players after every filter below.
+
+Filter by age with `age` (1-60) and `age_op` (`lt`, `lte`, `gt` or `gte`;
+`lt` when omitted), using each player's age today (UTC): `age=28&age_op=gte`
+returns rising free agents 28 or older. `max_age=28` is shorthand for
+`age=28&age_op=lt` and cannot be combined with them. Players with no birthdate
+in the identity table are always kept, with `age: null`; each trend reports the
+player's `age`, and `excluded_by_age` counts the rising players the filter
+removed.
 
 Players must also be playing now: a free agent's three most recent
 regular-season games must all fall within the last `recency_weeks` NFL
@@ -421,11 +426,24 @@ Postseason games count for neither the window nor the player. The response
 reports `recency_window` (`from_season`/`from_week`) and `excluded_by_recency`.
 Bye weeks are not yet accounted for.
 
-Add `position_groups` (comma-separated `DL`, `LB`, `DB`) to show only those
-groups, using the player's MFL position: `position_groups=LB` returns the top
-rising linebackers. Like recency, it filters the ranked list, so `limit`
-counts players in the chosen groups. The response echoes `position_groups`
-when a filter is set.
+Filter by position with `positions` (comma-separated `DE`, `DT`, `LB`, `CB`,
+`S`, from the player's MFL position) and `position_mode` (`include`, the
+default, or `exclude`): `positions=CB,S&position_mode=exclude` returns the top
+rising front-seven players. `position_groups` (`DL`, `LB`, `DB`) still narrows
+by group and can be combined with `positions`. The response echoes
+`age_filter`, `positions`, `position_mode` and `position_groups` when set.
+
+The full rising list, every position and age with no limit, is saved to
+`free-agent-trends/<season>/<league>/latest.json` in the league data bucket,
+so filtered requests read one object instead of rebuilding. It is rebuilt at
+the end of every `sync_mfl` (for that snapshot's league) and every
+`sync_snap_counts` that stored new data (for each saved list whose default
+snap seasons include the synced season). A failed rebuild becomes a sync
+warning, not a failure. A request rebuilds and saves the list itself when it
+is missing, unreadable, from an older format, or older than the league's
+newest snapshot. Requests with non-default `seasons` or `recency_weeks` are
+built for that request alone and not saved. `list_built_at` and `saved` report
+where the trends came from.
 
 The model compares a raw-snap-weighted three-game baseline with the three most
 recent games. PFR's stored per-game `defense_snap_pct` is used directly in

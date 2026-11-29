@@ -112,3 +112,33 @@ func testSnapshot(observedAt time.Time) league.Snapshot {
 		Source:     "test",
 	}
 }
+
+func TestLatestSnapshotTimeAcrossFranchises(t *testing.T) {
+	client := &fakeS3{objects: map[string][]byte{
+		"snapshots/2026/79286/0005/20261122T150029.473553310Z.json":  {1},
+		"snapshots/2026/79286/0005/20261121T223708.745161033Z.json":  {1},
+		"snapshots/2026/79286/0009/20261123T010000.000000000Z.json":  {1},
+		"snapshots/2026/79286/0005/notes.txt":                        {1},
+		"snapshots/2026/79286/0005/not-a-time.json":                  {1},
+		"snapshots/2026/792860/0005/20261230T000000.000000000Z.json": {1},
+		"snapshots/2025/79286/0005/20261231T000000.000000000Z.json":  {1},
+	}}
+	repository, err := New(client, "league-data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest, ok, err := repository.LatestSnapshotTime(context.Background(), 2026, "79286")
+	if err != nil || !ok {
+		t.Fatalf("ok = %v, err = %v", ok, err)
+	}
+	if want := time.Date(2026, 11, 23, 1, 0, 0, 0, time.UTC); !latest.Equal(want) {
+		t.Fatalf("latest = %s, want %s", latest, want)
+	}
+
+	if _, ok, err := repository.LatestSnapshotTime(context.Background(), 2024, "79286"); ok || err != nil {
+		t.Fatalf("empty season: ok = %v, err = %v", ok, err)
+	}
+	if _, _, err := repository.LatestSnapshotTime(context.Background(), 2026, "a/b"); err == nil {
+		t.Fatal("expected a league ID with a path separator to be rejected")
+	}
+}

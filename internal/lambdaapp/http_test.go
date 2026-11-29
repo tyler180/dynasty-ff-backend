@@ -403,3 +403,56 @@ func TestHTTPHandlerParsesDefensiveFreeAgentTrendPositionGroups(t *testing.T) {
 		})
 	}
 }
+
+func TestHTTPHandlerParsesDefensiveFreeAgentTrendAgeAndPositions(t *testing.T) {
+	tests := []struct {
+		name          string
+		query         map[string]string
+		wantStatus    int
+		wantAge       int
+		wantOp        string
+		wantMaxAge    int
+		wantPositions []string
+		wantMode      string
+	}{
+		{"no filters", nil, 200, 0, "", 0, nil, ""},
+		{"age with operator", map[string]string{"age": "28", "age_op": "GTE"}, 200, 28, "gte", 0, nil, ""},
+		{"age alone leaves the default operator to the service", map[string]string{"age": "25"}, 200, 25, "", 0, nil, ""},
+		{"max_age still works", map[string]string{"max_age": "28"}, 200, 0, "", 28, nil, ""},
+		{"positions to exclude", map[string]string{"positions": "cb, s", "position_mode": "Exclude"}, 200, 0, "", 0, []string{"CB", "S"}, "exclude"},
+		{"positions default to include", map[string]string{"positions": "DE"}, 200, 0, "", 0, []string{"DE"}, ""},
+		{"age out of range", map[string]string{"age": "61"}, 400, 0, "", 0, nil, ""},
+		{"age not a number", map[string]string{"age": "old"}, 400, 0, "", 0, nil, ""},
+		{"unknown operator", map[string]string{"age": "28", "age_op": "eq"}, 400, 0, "", 0, nil, ""},
+		{"operator without age", map[string]string{"age_op": "lt"}, 400, 0, "", 0, nil, ""},
+		{"max_age with age", map[string]string{"max_age": "28", "age": "26"}, 400, 0, "", 0, nil, ""},
+		{"group is not a position", map[string]string{"positions": "DB"}, 400, 0, "", 0, nil, ""},
+		{"unknown position mode", map[string]string{"positions": "LB", "position_mode": "only"}, 400, 0, "", 0, nil, ""},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			actions := &recordingActionHandler{result: Response{Action: ActionTopDefensiveFreeAgentTrends, Status: "ok"}}
+			handler, err := NewHTTPHandler(actions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			event := httpEvent("GET", "/v1/free-agents/defensive-trends")
+			event.QueryStringParameters = map[string]string{"season": "2026", "league_id": "79286"}
+			for key, value := range test.query {
+				event.QueryStringParameters[key] = value
+			}
+			response := handler.Handle(context.Background(), event)
+			if response.StatusCode != test.wantStatus {
+				t.Fatalf("status = %d, want %d (body %s)", response.StatusCode, test.wantStatus, response.Body)
+			}
+			if test.wantStatus != 200 {
+				return
+			}
+			got := actions.request
+			if got.Age != test.wantAge || got.AgeOp != test.wantOp || got.MaxAge != test.wantMaxAge ||
+				!reflect.DeepEqual(got.Positions, test.wantPositions) || got.PositionMode != test.wantMode {
+				t.Fatalf("request = age %d %q max %d positions %v mode %q", got.Age, got.AgeOp, got.MaxAge, got.Positions, got.PositionMode)
+			}
+		})
+	}
+}
