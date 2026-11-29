@@ -82,7 +82,31 @@ jobs:
 
           echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
 
+          # The PR Check Terraform job is skipped when a PR touches neither
+          # terraform/ nor image inputs, so no plan artifact exists. That is
+          # fine: there is nothing to apply. Anything else missing a plan is
+          # an error (e.g. the artifact expired).
+          TF_RESULT=$(gh api "repos/${{ github.repository }}/actions/runs/$RUN_ID/jobs" \
+            --paginate --jq '.jobs[] | select(.name == "Terraform") | .conclusion' | head -n1)
+
+          if [ "$TF_RESULT" = "skipped" ]; then
+            echo "has_plan=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::PR Check skipped Terraform for $PR_SHA; nothing to apply"
+            exit 0
+          fi
+
+          HAS_ARTIFACT=$(gh api "repos/${{ github.repository }}/actions/runs/$RUN_ID/artifacts" \
+            --jq '[.artifacts[] | select(.name == "dev-plan" and .expired == false)] | length')
+
+          if [ "$HAS_ARTIFACT" = "0" ]; then
+            echo "::error::dev-plan artifact from PR Check run $RUN_ID is missing or expired. Re-run the PR Check workflow on this PR's head commit, then re-run this workflow."
+            exit 1
+          fi
+
+          echo "has_plan=true" >> "$GITHUB_OUTPUT"
+
       - name: Download Plan Artifact
+        if: steps.pr-run.outputs.has_plan == 'true'
         uses: actions/download-artifact@v5
         with:
           name: dev-plan
@@ -91,12 +115,14 @@ jobs:
           run-id: ${{ steps.pr-run.outputs.run_id }}
 
       - name: Read dependency revisions
+        if: steps.pr-run.outputs.has_plan == 'true'
         id: read-revisions
         run: |
           echo "models_sha=$(cat "${RUNNER_TEMP}/dev-plan/models-sha")" >> "$GITHUB_OUTPUT"
           echo "mfl_mcp_sha=$(cat "${RUNNER_TEMP}/dev-plan/mfl-mcp-sha")" >> "$GITHUB_OUTPUT"
 
       - name: Checkout models
+        if: steps.pr-run.outputs.has_plan == 'true'
         uses: actions/checkout@v7
         with:
           repository: tyler180/dynasty-ff-models
@@ -105,6 +131,7 @@ jobs:
           path: dynasty-ff-models
 
       - name: Checkout read-only MFL MCP server
+        if: steps.pr-run.outputs.has_plan == 'true'
         uses: actions/checkout@v7
         with:
           repository: tyler180/mfl-mcp
@@ -113,32 +140,39 @@ jobs:
           path: mfl/mfl-mcp
 
       - name: Configure AWS credentials
+        if: steps.pr-run.outputs.has_plan == 'true'
         uses: aws-actions/configure-aws-credentials@v5
         with:
           role-to-assume: arn:aws:iam::138013422358:role/github-tf-apply-dynasty-ff-backend
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Verify AWS identity
+        if: steps.pr-run.outputs.has_plan == 'true'
         run: aws sts get-caller-identity
 
       # Push-capable login under the apply role, used by the docker provider.
       - name: Log in to ECR
+        if: steps.pr-run.outputs.has_plan == 'true'
         run: |
           ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
           aws ecr get-login-password --region "$AWS_REGION" \
             | docker login --username AWS --password-stdin "${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
 
       - name: Setup Terraform
+        if: steps.pr-run.outputs.has_plan == 'true'
         uses: hashicorp/setup-terraform@v4
 
       - name: Terraform fmt
+        if: steps.pr-run.outputs.has_plan == 'true'
         run: terraform fmt -check -recursive
         working-directory: dynasty-ff-backend/terraform
 
       - name: Terraform init
+        if: steps.pr-run.outputs.has_plan == 'true'
         run: terraform init
         working-directory: dynasty-ff-backend/terraform
 
       - name: Terraform apply
+        if: steps.pr-run.outputs.has_plan == 'true'
         run: terraform apply -auto-approve -input=false ${{ runner.temp }}/dev-plan/tfplan
         working-directory: dynasty-ff-backend/terraform
