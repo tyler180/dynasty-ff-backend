@@ -153,8 +153,9 @@ func buildHandler(ctx context.Context) (*lambdaapp.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
+	mflPool := mflfreeagents.Source{MCPCommand: mcpCommand, Credentials: credentials}
 	handler.WithFreeAgentTrends(freeagenttrends.Service{
-		FreeAgents: mflfreeagents.Source{MCPCommand: mcpCommand, Credentials: credentials},
+		FreeAgents: mflPool, Scores: mflPool,
 		Identities: identities, Snaps: snapCounts, Schedule: playerGameStats,
 		Lists: trendLists, Snapshots: snapshots, SnapVersions: playerGameStats,
 	})
