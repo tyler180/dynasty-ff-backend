@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -497,7 +496,7 @@ func TestHandlerRebuildsFreeAgentTrendsAfterSyncs(t *testing.T) {
 			if response.Status != "stored" {
 				t.Fatalf("status = %q", response.Status)
 			}
-			if !reflect.DeepEqual(rebuilds, test.wantRebuilds) {
+			if !slices.Equal(rebuilds, test.wantRebuilds) {
 				t.Fatalf("rebuilds = %v, want %v", rebuilds, test.wantRebuilds)
 			}
 			if test.wantWarning == "" && len(response.Warnings) != 0 || test.wantWarning != "" && !slices.Contains(response.Warnings, test.wantWarning) {

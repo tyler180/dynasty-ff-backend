@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/aws/aws-lambda-go/events"
@@ -360,7 +360,7 @@ func TestHTTPHandlerParsesDefensiveFreeAgentTrendRecencyWeeks(t *testing.T) {
 			if response.StatusCode != test.wantStatus {
 				t.Fatalf("status = %d, want %d (body %s)", response.StatusCode, test.wantStatus, response.Body)
 			}
-			if test.wantStatus == 200 && !reflect.DeepEqual(actions.request.RecencyWeeks, test.want) {
+			if test.wantStatus == 200 && !equalIntPointers(actions.request.RecencyWeeks, test.want) {
 				t.Fatalf("recency weeks = %v, want %v", actions.request.RecencyWeeks, test.want)
 			}
 		})
@@ -397,7 +397,7 @@ func TestHTTPHandlerParsesDefensiveFreeAgentTrendPositionGroups(t *testing.T) {
 			if response.StatusCode != test.wantStatus {
 				t.Fatalf("status = %d, want %d (body %s)", response.StatusCode, test.wantStatus, response.Body)
 			}
-			if test.wantStatus == 200 && !reflect.DeepEqual(actions.request.PositionGroups, test.want) {
+			if test.wantStatus == 200 && !slices.Equal(actions.request.PositionGroups, test.want) {
 				t.Fatalf("position groups = %v, want %v", actions.request.PositionGroups, test.want)
 			}
 		})
@@ -450,9 +450,17 @@ func TestHTTPHandlerParsesDefensiveFreeAgentTrendAgeAndPositions(t *testing.T) {
 			}
 			got := actions.request
 			if got.Age != test.wantAge || got.AgeOp != test.wantOp || got.MaxAge != test.wantMaxAge ||
-				!reflect.DeepEqual(got.Positions, test.wantPositions) || got.PositionMode != test.wantMode {
+				!slices.Equal(got.Positions, test.wantPositions) || got.PositionMode != test.wantMode {
 				t.Fatalf("request = age %d %q max %d positions %v mode %q", got.Age, got.AgeOp, got.MaxAge, got.Positions, got.PositionMode)
 			}
 		})
 	}
+}
+
+// equalIntPointers reports whether both are nil or both point to equal values.
+func equalIntPointers(left, right *int) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return *left == *right
 }

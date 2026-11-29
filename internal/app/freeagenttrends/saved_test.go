@@ -1,11 +1,13 @@
 package freeagenttrends
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -119,7 +121,7 @@ func TestAnalyzeSavesThenReadsTheList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Saved || calls != 1 || !reflect.DeepEqual(lists.puts, []string{"2026/79286"}) {
+	if first.Saved || calls != 1 || !slices.Equal(lists.puts, []string{"2026/79286"}) {
 		t.Fatalf("first request: saved = %v, MFL calls = %d, puts = %v", first.Saved, calls, lists.puts)
 	}
 	second, err := service.Analyze(context.Background(), request)
@@ -132,7 +134,7 @@ func TestAnalyzeSavesThenReadsTheList(t *testing.T) {
 	if !second.ListBuiltAt.Equal(savedNow) || len(second.Trends) != 2 || second.ResolvedPlayers != 2 || second.Config.RecentGames != first.Config.RecentGames {
 		t.Fatalf("saved result = %+v", second)
 	}
-	if !reflect.DeepEqual(first.Trends, second.Trends) {
+	if !sameJSON(t, first.Trends, second.Trends) {
 		t.Fatalf("saved trends differ:\n%+v\n%+v", first.Trends, second.Trends)
 	}
 }
@@ -231,7 +233,7 @@ func TestRebuildForSnapSeason(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	// 2024 and 2028 lists do not use 2025 snaps; the failing league does not stop the rest.
-	if want := []string{"2025/79286", "2026/79286", "2027/2"}; !reflect.DeepEqual(rebuilt, want) {
+	if want := []string{"2025/79286", "2026/79286", "2027/2"}; !slices.Equal(rebuilt, want) {
 		t.Fatalf("rebuilt = %v, want %v", rebuilt, want)
 	}
 	if lists.lists["2026/79286"][0] != '{' {
@@ -292,7 +294,7 @@ func TestFilterAges(t *testing.T) {
 				t.Fatal(err)
 			}
 			result := (Service{Now: func() time.Time { return savedNow }}).filter(filterList(), chosen, true)
-			if got := trendPlayerIDs(result.Trends); !reflect.DeepEqual(got, test.want) || result.ExcludedByAge != test.wantExcluded {
+			if got := trendPlayerIDs(result.Trends); !slices.Equal(got, test.want) || result.ExcludedByAge != test.wantExcluded {
 				t.Fatalf("trends = %v (excluded %d), want %v (excluded %d)", got, result.ExcludedByAge, test.want, test.wantExcluded)
 			}
 		})
@@ -342,10 +344,10 @@ func TestFilterPositions(t *testing.T) {
 				t.Fatal(err)
 			}
 			result := (Service{Now: func() time.Time { return savedNow }}).filter(filterList(), chosen, true)
-			if got := trendPlayerIDs(result.Trends); !reflect.DeepEqual(got, test.want) {
+			if got := trendPlayerIDs(result.Trends); !slices.Equal(got, test.want) {
 				t.Fatalf("trends = %v, want %v", got, test.want)
 			}
-			if !reflect.DeepEqual(result.Positions, test.wantPositions) || result.PositionMode != test.wantMode {
+			if !slices.Equal(result.Positions, test.wantPositions) || result.PositionMode != test.wantMode {
 				t.Fatalf("echo = %v %q, want %v %q", result.Positions, result.PositionMode, test.wantPositions, test.wantMode)
 			}
 		})
@@ -410,7 +412,7 @@ func TestAnalyzeRebuildsWhenSnapDataChanged(t *testing.T) {
 	if err := json.Unmarshal(lists.lists["2026/79286"], &saved); err != nil {
 		t.Fatal(err)
 	}
-	if want := map[int]string{2025: "v1", 2026: "w1"}; !reflect.DeepEqual(saved.SnapVersions, want) {
+	if want := map[int]string{2025: "v1", 2026: "w1"}; !maps.Equal(saved.SnapVersions, want) {
 		t.Fatalf("saved versions = %v, want %v", saved.SnapVersions, want)
 	}
 	if !analyze().Saved || calls != 1 {
@@ -459,4 +461,19 @@ func TestRebuildReportsAFailedSave(t *testing.T) {
 	if len(rebuilt) != 0 || err == nil || !strings.Contains(err.Error(), "access denied") {
 		t.Fatalf("RebuildForSnapSeason = %v, %v; a failed save is not a rebuild", rebuilt, err)
 	}
+}
+
+// sameJSON compares two values by their JSON encoding, which is how a saved
+// list round-trips.
+func sameJSON(t *testing.T, left, right any) bool {
+	t.Helper()
+	leftJSON, err := json.Marshal(left)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rightJSON, err := json.Marshal(right)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bytes.Equal(leftJSON, rightJSON)
 }

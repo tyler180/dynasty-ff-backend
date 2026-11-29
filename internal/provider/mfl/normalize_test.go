@@ -1,7 +1,7 @@
 package mflsync
 
 import (
-	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -43,7 +43,7 @@ func TestDraftResultsProvideOwnedPicksAndState(t *testing.T) {
 	if status != "in_progress" {
 		t.Fatalf("status = %q, want in_progress", status)
 	}
-	if got := draftedPlayerIDsFromResults(payload); !reflect.DeepEqual(got, []string{"17000", "17001"}) {
+	if got := draftedPlayerIDsFromResults(payload); !slices.Equal(got, []string{"17000", "17001"}) {
 		t.Fatalf("drafted player IDs = %v", got)
 	}
 }
@@ -62,7 +62,9 @@ func TestFuturePickInventorySelectsOnlyRequestedFranchise(t *testing.T) {
 	}
 	first, _ := object(result[0])
 	second, _ := object(result[1])
-	if !reflect.DeepEqual(first["rounds"], []int{2}) || !reflect.DeepEqual(second["rounds"], []int{1}) {
+	firstRounds, _ := first["rounds"].([]int)
+	secondRounds, _ := second["rounds"].([]int)
+	if !slices.Equal(firstRounds, []int{2}) || !slices.Equal(secondRounds, []int{1}) {
 		t.Fatalf("inventory included wrong rounds: %#v", result)
 	}
 }
@@ -80,10 +82,10 @@ func TestParseLiveDraftTracksOnClockAndSelectedPlayers(t *testing.T) {
 	if info.Status != "in_progress" || info.OnClockFranchise != "0005" || info.Round != 2 || info.Pick != 3 {
 		t.Fatalf("live draft info = %+v", info)
 	}
-	if !reflect.DeepEqual(info.DraftedPlayerIDs, []string{"17000"}) {
+	if !slices.Equal(info.DraftedPlayerIDs, []string{"17000"}) {
 		t.Fatalf("drafted IDs = %v", info.DraftedPlayerIDs)
 	}
-	if !reflect.DeepEqual(info.CompletedPicks, []string{"1.01"}) {
+	if !slices.Equal(info.CompletedPicks, []string{"1.01"}) {
 		t.Fatalf("completed picks = %v", info.CompletedPicks)
 	}
 }
@@ -97,7 +99,7 @@ func TestLeaguePlayerIDsCombinesRostersAndFreeAgents(t *testing.T) {
 		map[string]any{"id": "17000"}, map[string]any{"id": "13589"},
 	}}}}
 	want := []string{"13589", "15281", "17000"}
-	if got := LeaguePlayerIDs(rosters, freeAgents); !reflect.DeepEqual(got, want) {
+	if got := LeaguePlayerIDs(rosters, freeAgents); !slices.Equal(got, want) {
 		t.Fatalf("player IDs = %v, want %v", got, want)
 	}
 }

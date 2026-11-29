@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
-	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -128,7 +128,7 @@ func TestTrendListLeaguesPagesAndIgnoresOtherKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"11111", "79286"}; !reflect.DeepEqual(leagues, want) {
+	if want := []string{"11111", "79286"}; !slices.Equal(leagues, want) {
 		t.Fatalf("leagues = %v, want %v", leagues, want)
 	}
 }

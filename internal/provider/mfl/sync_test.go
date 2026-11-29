@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -70,7 +69,7 @@ func TestSyncRefreshesMFLFieldsAndPreservesLeagueSpecificInputs(t *testing.T) {
 	if snapshot.BirthdatesUnix["15751"] != 946684800 {
 		t.Fatalf("birthdate = %d, want 946684800", snapshot.BirthdatesUnix["15751"])
 	}
-	if got := pickLabels(snapshot.Draft.CurrentYearPicks); !reflect.DeepEqual(got, []string{"1.06", "2.06"}) {
+	if got := pickLabels(snapshot.Draft.CurrentYearPicks); !slices.Equal(got, []string{"1.06", "2.06"}) {
 		t.Fatalf("picks = %v, want [1.06 2.06]", got)
 	}
 	if snapshot.Draft.CurrentYearPicks[0].Salary != 15 || snapshot.Draft.CurrentYearPicks[1].Salary != 7 {
@@ -171,7 +170,7 @@ func TestSyncKeepsOptionalBaseDataWhenMFLToolIsUnavailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(result.Snapshot.Draft.CurrentYearPicks, base.Snapshot.Draft.CurrentYearPicks) {
+	if !slices.Equal(result.Snapshot.Draft.CurrentYearPicks, base.Snapshot.Draft.CurrentYearPicks) {
 		t.Fatal("optional assets failure replaced verified base picks")
 	}
 	if len(result.Warnings) != 4 {
@@ -201,7 +200,7 @@ func TestSyncLiveDraftExcludesJustSelectedRookie(t *testing.T) {
 	if result.Snapshot.Draft.Status != "in_progress" || !strings.Contains(result.Snapshot.Draft.StatusMessage, "1.07") {
 		t.Fatalf("live draft state = %+v", result.Snapshot.Draft)
 	}
-	if got := pickLabels(result.Snapshot.Draft.CurrentYearPicks); !reflect.DeepEqual(got, []string{"2.06"}) {
+	if got := pickLabels(result.Snapshot.Draft.CurrentYearPicks); !slices.Equal(got, []string{"2.06"}) {
 		t.Fatalf("completed live pick was not removed: %v", got)
 	}
 }
