@@ -82,7 +82,7 @@ func TestStaleByRecency(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			_, stale := staleByRecency(test.games, window)["p"]
+			_, stale := staleByRecency(test.games, window, DefaultGames)["p"]
 			if stale != test.stale {
 				t.Fatalf("stale = %v, want %v", stale, test.stale)
 			}

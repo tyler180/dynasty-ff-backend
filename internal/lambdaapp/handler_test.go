@@ -451,7 +451,7 @@ func TestHandlerReturnsTopDefensiveFreeAgentTrends(t *testing.T) {
 	})
 	response, err := handler.Handle(context.Background(), Request{
 		Action: ActionTopDefensiveFreeAgentTrends, Season: 2026, LeagueID: "79286",
-		Seasons: []int{2023, 2024, 2025}, Limit: 10,
+		Seasons: []int{2023, 2024, 2025}, Limit: 10, Games: 6,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -459,7 +459,7 @@ func TestHandlerReturnsTopDefensiveFreeAgentTrends(t *testing.T) {
 	if response.Status != "ok" || response.DefensiveFreeAgentTrends == nil || response.DefensiveFreeAgentTrends.LeagueID != "79286" {
 		t.Fatalf("response = %+v", response)
 	}
-	if captured.Year != 2026 || captured.LeagueID != "79286" || captured.Limit != 10 || len(captured.Seasons) != 3 {
+	if captured.Year != 2026 || captured.LeagueID != "79286" || captured.Limit != 10 || len(captured.Seasons) != 3 || captured.Games != 6 {
 		t.Fatalf("captured request = %+v", captured)
 	}
 }
@@ -523,7 +523,7 @@ func TestHandlerReturnsDefensiveRosterComparison(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := Request{Action: ActionDefensiveRosterComparison, Season: 2026, LeagueID: "79286", FranchiseID: "0005"}
+	request := Request{Action: ActionDefensiveRosterComparison, Season: 2026, LeagueID: "79286", FranchiseID: "0005", Games: 5}
 	if _, err := handler.Handle(context.Background(), request); err == nil || !strings.Contains(err.Error(), "not configured") {
 		t.Fatalf("unconfigured err = %v", err)
 	}
@@ -534,7 +534,7 @@ func TestHandlerReturnsDefensiveRosterComparison(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if captured != (rostercomparison.Request{Season: 2026, LeagueID: "79286", FranchiseID: "0005"}) {
+	if captured != (rostercomparison.Request{Season: 2026, LeagueID: "79286", FranchiseID: "0005", Games: 5}) {
 		t.Fatalf("request = %+v", captured)
 	}
 	if response.Status != "ok" || response.DefensiveRoster == nil || response.DefensiveRoster.FranchiseID != "0005" {

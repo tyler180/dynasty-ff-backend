@@ -68,18 +68,29 @@ func TestTrendListRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := repository.GetTrendList(context.Background(), 2026, "79286"); ok || err != nil {
+	if _, ok, err := repository.GetTrendList(context.Background(), 2026, "79286", 3); ok || err != nil {
 		t.Fatalf("missing list: ok = %v, err = %v", ok, err)
 	}
-	if err := repository.PutTrendList(context.Background(), 2026, "79286", []byte(`{"version":1}`)); err != nil {
+	if err := repository.PutTrendList(context.Background(), 2026, "79286", 3, []byte(`{"games":3}`)); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := client.objects["free-agent-trends/2026/79286/latest.json"]; !ok {
-		t.Fatalf("keys = %v", client.objects)
+	if err := repository.PutTrendList(context.Background(), 2026, "79286", 8, []byte(`{"games":8}`)); err != nil {
+		t.Fatal(err)
 	}
-	payload, ok, err := repository.GetTrendList(context.Background(), 2026, "79286")
-	if err != nil || !ok || string(payload) != `{"version":1}` {
-		t.Fatalf("payload = %s, ok = %v, err = %v", payload, ok, err)
+	for _, key := range []string{"free-agent-trends/2026/79286/games-3.json", "free-agent-trends/2026/79286/games-8.json"} {
+		if _, ok := client.objects[key]; !ok {
+			t.Fatalf("missing %s in %v", key, client.objects)
+		}
+	}
+	// Each window reads back its own list.
+	for games, want := range map[int]string{3: `{"games":3}`, 8: `{"games":8}`} {
+		payload, ok, err := repository.GetTrendList(context.Background(), 2026, "79286", games)
+		if err != nil || !ok || string(payload) != want {
+			t.Fatalf("games %d: payload = %s, ok = %v, err = %v", games, payload, ok, err)
+		}
+	}
+	if _, ok, err := repository.GetTrendList(context.Background(), 2026, "79286", 5); ok || err != nil {
+		t.Fatalf("unsaved window: ok = %v, err = %v", ok, err)
 	}
 }
 
@@ -89,17 +100,20 @@ func TestTrendListRejectsBadKeysAndEmptyPayload(t *testing.T) {
 		name    string
 		season  int
 		league  string
+		games   int
 		payload []byte
 		wantErr string
 	}{
-		{"season too early", 1999, "79286", []byte("{}"), "league season is invalid"},
-		{"blank league", 2026, " ", []byte("{}"), "league ID is required"},
-		{"path in league", 2026, "../x", []byte("{}"), "cannot contain path separators"},
-		{"empty payload", 2026, "79286", nil, "is empty"},
+		{"season too early", 1999, "79286", 3, []byte("{}"), "league season is invalid"},
+		{"blank league", 2026, " ", 3, []byte("{}"), "league ID is required"},
+		{"path in league", 2026, "../x", 3, []byte("{}"), "cannot contain path separators"},
+		{"zero games", 2026, "79286", 0, []byte("{}"), "games must be between"},
+		{"too many games", 2026, "79286", 100, []byte("{}"), "games must be between"},
+		{"empty payload", 2026, "79286", 3, nil, "is empty"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := repository.PutTrendList(context.Background(), test.season, test.league, test.payload)
+			err := repository.PutTrendList(context.Background(), test.season, test.league, test.games, test.payload)
 			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
 				t.Fatalf("err = %v, want %q", err, test.wantErr)
 			}
@@ -109,7 +123,7 @@ func TestTrendListRejectsBadKeysAndEmptyPayload(t *testing.T) {
 
 func TestGetTrendListReportsReadFailure(t *testing.T) {
 	repository, _ := New(&fakeS3{objects: map[string][]byte{}, getErr: errors.New("access denied")}, "league-data")
-	_, ok, err := repository.GetTrendList(context.Background(), 2026, "79286")
+	_, ok, err := repository.GetTrendList(context.Background(), 2026, "79286", 3)
 	if ok || err == nil || !strings.Contains(err.Error(), "access denied") {
 		t.Fatalf("ok = %v, err = %v", ok, err)
 	}
@@ -117,11 +131,14 @@ func TestGetTrendListReportsReadFailure(t *testing.T) {
 
 func TestTrendListLeaguesPagesAndIgnoresOtherKeys(t *testing.T) {
 	client := &fakeS3{pageSize: 1, objects: map[string][]byte{
-		"free-agent-trends/2026/79286/latest.json": {1},
-		"free-agent-trends/2026/11111/latest.json": {1},
-		"free-agent-trends/2026/11111/old.json":    {1},
-		"free-agent-trends/2025/22222/latest.json": {1},
-		"snapshots/2026/79286/0005/a.json":         {1},
+		"free-agent-trends/2026/79286/games-3.json": {1},
+		"free-agent-trends/2026/79286/games-8.json": {1},
+		// A league saved only under the old key name is still listed.
+		"free-agent-trends/2026/11111/latest.json":   {1},
+		"free-agent-trends/2026/33333/notes.txt":     {1},
+		"free-agent-trends/2026/44444/nested/a.json": {1},
+		"free-agent-trends/2025/22222/games-3.json":  {1},
+		"snapshots/2026/79286/0005/a.json":           {1},
 	}}
 	repository, _ := New(client, "league-data")
 	leagues, err := repository.TrendListLeagues(context.Background(), 2026)

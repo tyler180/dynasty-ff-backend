@@ -409,6 +409,12 @@ the latest games are always included and the windows can span into the prior
 season early in a season;
 `limit` defaults to 10 and counts players after every filter below.
 
+`games` (3-8, default 3) sets the snap-share window: the last N games are
+compared with the N games before them, and a rise must be confirmed by
+two-thirds of the recent games, rounded up (2 of 3, 3 of 4, 4 of 5, 4 of 6,
+5 of 7, 6 of 8). A player needs 2N games of history for a signal. The
+response reports `games`, and `config` carries the model's windows.
+
 Filter by age with `age` (1-60) and `age_op` (`lt`, `lte`, `gt` or `gte`;
 `lt` when omitted), using each player's age today (UTC): `age=28&age_op=gte`
 returns rising free agents 28 or older. `max_age=28` is shorthand for
@@ -417,9 +423,10 @@ in the identity table are always kept, with `age: null`; each trend reports the
 player's `age`, and `excluded_by_age` counts the rising players the filter
 removed.
 
-Players must also be playing now: a free agent's three most recent
-regular-season games must all fall within the last `recency_weeks` NFL
-regular-season weeks played (default 6, max 18, `0` turns the filter off).
+Players must also be playing now: a free agent's last N regular-season games
+must all fall within the last `recency_weeks` NFL regular-season weeks played
+(default N + 3, so 6 for 3 games and 11 for 8; max 18; `0` turns the filter
+off).
 Weeks come from the stored NFL schedule, which `sync_snap_counts` writes for
 each season it syncs, so sync the league season and the one before it.
 Postseason games count for neither the window nor the player. The response
@@ -442,22 +449,26 @@ when MFL's scores cannot be loaded, `points_available` is false and trends
 omit `season_points`. The saved list also keeps every scored defensive
 player's points, keyed by canonical player ID, for roster comparisons.
 
-The full rising list, every position and age with no limit, is saved to
-`free-agent-trends/<season>/<league>/latest.json` in the league data bucket,
-so filtered requests read one object instead of rebuilding. It is rebuilt at
+The full rising list, every position and age with no limit, is saved for
+every window to `free-agent-trends/<season>/<league>/games-<N>.json` (N = 3
+to 8) in the league data bucket, so filtered requests read one object instead
+of rebuilding. A rebuild loads MFL, identity, snap and points data once and
+runs the model for all six windows. It is rebuilt at
 the end of every `sync_mfl` (for that snapshot's league) and every
 `sync_snap_counts` that stored new data (for each saved list whose default
 snap seasons include the synced season). A failed rebuild becomes a sync
 warning, not a failure, and a failed save counts as a failed rebuild. A
-request rebuilds and saves the list itself when it is missing, unreadable,
+request rebuilds and saves all six lists when its window's list is missing, unreadable,
 from an older format, older than the league's newest snapshot, or built from
 snap data whose stored dataset version has since changed, so a failed or
-overlapping rebuild corrects itself on the next request. Requests with non-default `seasons` or `recency_weeks` are
-built for that request alone and not saved. `list_built_at` and `saved` report
+overlapping rebuild corrects itself on the next request. Requests with non-default `seasons`, or a `recency_weeks`
+other than the window's default, are built for that request alone and not
+saved. `list_built_at` and `saved` report
 where the trends came from.
 
-`GET /v1/roster/defensive-comparison?season=2026&league_id=79286&franchise_id=0005`
-(action `defensive_roster_comparison`) returns the franchise's rostered
+`GET /v1/roster/defensive-comparison?season=2026&league_id=79286&franchise_id=0005&games=3`
+(action `defensive_roster_comparison`; `games` as above, default 3, so both
+sides of a comparison use the same windows) returns the franchise's rostered
 defensive players (DE, DT, LB, CB, S; active, injured reserve and taxi) from
 its latest snapshot, for comparing with rising free agents. Each player has
 the same usage-model trend the free agents have, whatever its signal, plus
@@ -467,10 +478,10 @@ there is no current one). A player MFL has not scored this season has zero
 points and no MFL ID. `points_available` is false, and points are omitted,
 when they cannot be loaded.
 
-The model compares a raw-snap-weighted three-game baseline with the three most
-recent games. PFR's stored per-game `defense_snap_pct` is used directly in
-the weekly trend and is used to confirm that at least two recent games show a
-10-point or larger increase. The multi-game windows remain weighted as
+The model compares a raw-snap-weighted N-game baseline with the N most recent
+games (N = `games`, default 3). PFR's stored per-game `defense_snap_pct` is
+used directly in the weekly trend and is used to confirm that enough recent
+games (two-thirds of N, rounded up) show a 10-point or larger increase. The multi-game windows remain weighted as
 `sum(defense_snaps) / sum(team_defense_snaps)` rather than averaging percentages.
 
 The authenticated API exposes the same result:

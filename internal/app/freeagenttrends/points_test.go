@@ -54,7 +54,7 @@ func TestBuildAttachesMFLIDsAndSeasonPoints(t *testing.T) {
 		{MFLID: "900", Points: 150.5, Games: 10, PointsPerGame: 15.05},
 		{MFLID: "777", Points: 40, Games: 4, PointsPerGame: 10}, // unresolved: left out
 	}})
-	list, err := service.build(context.Background(), 2026, "79286", normalizedSeasons(2026, nil), DefaultRecencyWeeks)
+	list, err := service.build(context.Background(), 2026, "79286", normalizedSeasons(2026, nil), DefaultGames, DefaultRecencyWeeks)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestBuildWithoutSeasonPoints(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			list, err := test.service.build(context.Background(), 2026, "79286", normalizedSeasons(2026, nil), DefaultRecencyWeeks)
+			list, err := test.service.build(context.Background(), 2026, "79286", normalizedSeasons(2026, nil), DefaultGames, DefaultRecencyWeeks)
 			if err != nil {
 				t.Fatalf("missing points must not fail the build: %v", err)
 			}
@@ -116,7 +116,7 @@ func TestBuildWithoutSeasonPoints(t *testing.T) {
 
 func TestTrendJSONCarriesLinksAndPoints(t *testing.T) {
 	list, err := pointsService(fakeScores{scores: []mflsync.SeasonScore{{MFLID: "100", Points: 96, Games: 8, PointsPerGame: 12}}}).
-		build(context.Background(), 2026, "79286", normalizedSeasons(2026, nil), DefaultRecencyWeeks)
+		build(context.Background(), 2026, "79286", normalizedSeasons(2026, nil), DefaultGames, DefaultRecencyWeeks)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestTrendJSONCarriesLinksAndPoints(t *testing.T) {
 
 func TestAnalyzeRebuildsVersionOneLists(t *testing.T) {
 	old, _ := json.Marshal(SavedList{Version: 1, BuiltAt: savedNow, LeagueID: "79286", LeagueSeason: 2026})
-	lists := &fakeLists{lists: map[string][]byte{"2026/79286": old}}
+	lists := &fakeLists{lists: map[string][]byte{"2026/79286/3": old}}
 	calls := 0
 	result, err := savedService(lists, nil, &calls).Analyze(context.Background(), Request{Year: 2026, LeagueID: "79286"})
 	if err != nil || result.Saved || calls != 1 {

@@ -37,6 +37,9 @@ type Request struct {
 	Season      int
 	LeagueID    string
 	FranchiseID string
+	// Games is the snap-share window, as for free-agent trends; zero is the
+	// default.
+	Games int
 }
 
 // Player is one rostered defender: the usage model's trend, whatever its
@@ -60,6 +63,7 @@ type Result struct {
 	FranchiseID        string       `json:"franchise_id"`
 	SnapshotObservedAt time.Time    `json:"snapshot_observed_at"`
 	SnapSeasons        []int        `json:"snap_seasons"`
+	Games              int          `json:"games"`
 	PointsAvailable    bool         `json:"points_available"`
 	Method             string       `json:"method"`
 	Config             usage.Config `json:"config"`
@@ -100,6 +104,10 @@ func (s Service) Compare(ctx context.Context, request Request) (Result, error) {
 	if leagueID == "" || franchiseID == "" {
 		return Result{}, fmt.Errorf("league and franchise IDs are required")
 	}
+	games, err := freeagenttrends.NormalizedGames(request.Games)
+	if err != nil {
+		return Result{}, err
+	}
 	snapshot, err := s.Snapshots.LatestSnapshot(ctx, league.ID(leagueID), league.FranchiseID(franchiseID), request.Season)
 	if err != nil {
 		return Result{}, fmt.Errorf("load latest league snapshot: %w", err)
@@ -116,7 +124,7 @@ func (s Service) Compare(ctx context.Context, request Request) (Result, error) {
 	}
 	result := Result{
 		LeagueID: leagueID, LeagueSeason: request.Season, FranchiseID: franchiseID,
-		SnapshotObservedAt: snapshot.ObservedAt, SnapSeasons: seasons, Players: []Player{},
+		SnapshotObservedAt: snapshot.ObservedAt, SnapSeasons: seasons, Games: games, Players: []Player{},
 	}
 
 	assignments := make(map[player.ID]league.RosterAssignment)
@@ -165,10 +173,10 @@ func (s Service) Compare(ctx context.Context, request Request) (Result, error) {
 	if len(modelPlayers) == 0 {
 		return result, nil
 	}
-	report, err := usage.Analyze(usage.Input{
-		Players: modelPlayers, Observations: observations,
-		Config: usage.Config{AgeAsOf: now().UTC().Format("2006-01-02")},
-	})
+	// The same windows as the free-agent trends, so the two compare directly.
+	config := freeagenttrends.UsageConfig(games)
+	config.AgeAsOf = now().UTC().Format("2006-01-02")
+	report, err := usage.Analyze(usage.Input{Players: modelPlayers, Observations: observations, Config: config})
 	if err != nil {
 		return Result{}, fmt.Errorf("analyze rostered players' snap trends: %w", err)
 	}

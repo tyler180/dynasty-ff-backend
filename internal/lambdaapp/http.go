@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-lambda-go/events"
+	"github.com/tyler180/dynasty-ff-backend/internal/app/freeagenttrends"
 	"github.com/tyler180/dynasty-ff-backend/internal/domain/league"
 	"github.com/tyler180/dynasty-ff-backend/internal/features/history"
 	"github.com/tyler180/dynasty-ff-backend/internal/identity/player"
@@ -174,7 +175,25 @@ func decodeDefensiveRosterComparisonRequest(query map[string]string) (Request, e
 	if leagueID == "" || franchiseID == "" {
 		return Request{}, fmt.Errorf("league_id and franchise_id are required")
 	}
-	return Request{Action: ActionDefensiveRosterComparison, Season: season, LeagueID: leagueID, FranchiseID: franchiseID}, nil
+	games, err := decodeGames(query)
+	if err != nil {
+		return Request{}, err
+	}
+	return Request{Action: ActionDefensiveRosterComparison, Season: season, LeagueID: leagueID, FranchiseID: franchiseID, Games: games}, nil
+}
+
+// decodeGames reads the optional snap-share window; absent is zero, the
+// default.
+func decodeGames(query map[string]string) (int, error) {
+	value := strings.TrimSpace(query["games"])
+	if value == "" {
+		return 0, nil
+	}
+	games, err := strconv.Atoi(value)
+	if err != nil || games < freeagenttrends.MinGames || games > freeagenttrends.MaxGames {
+		return 0, fmt.Errorf("games must be between %d and %d", freeagenttrends.MinGames, freeagenttrends.MaxGames)
+	}
+	return games, nil
 }
 
 func decodeDefensiveFreeAgentTrendRequest(query map[string]string) (Request, error) {
@@ -201,6 +220,9 @@ func decodeDefensiveFreeAgentTrendRequest(query map[string]string) (Request, err
 		if err != nil || request.Limit < 1 || request.Limit > 50 {
 			return Request{}, fmt.Errorf("limit must be between 1 and 50")
 		}
+	}
+	if request.Games, err = decodeGames(query); err != nil {
+		return Request{}, err
 	}
 	if value := strings.TrimSpace(query["max_age"]); value != "" {
 		request.MaxAge, err = strconv.Atoi(value)
