@@ -1,5 +1,6 @@
 // Package s3trendstore saves each league season's full defensive free-agent
-// rising list as one JSON object, so filtered requests skip the rebuild.
+// rising lists, one JSON object per snap-share window, so filtered requests
+// skip the rebuild.
 package s3trendstore
 
 import (
@@ -19,7 +20,8 @@ import (
 
 const (
 	keyPrefix = "free-agent-trends"
-	fileName  = "latest.json"
+	// maxGames bounds the window in a key; the trends service picks the range.
+	maxGames = 99
 )
 
 type Client interface {
@@ -47,10 +49,10 @@ func NewFromConfig(config aws.Config, bucket string) (*Repository, error) {
 	return New(s3.NewFromConfig(config), bucket)
 }
 
-// GetTrendList reads free-agent-trends/<season>/<league>/latest.json; ok is
-// false when it does not exist.
-func (r *Repository) GetTrendList(ctx context.Context, leagueSeason int, leagueID string) ([]byte, bool, error) {
-	key, err := listKey(leagueSeason, leagueID)
+// GetTrendList reads free-agent-trends/<season>/<league>/games-<N>.json; ok
+// is false when it does not exist.
+func (r *Repository) GetTrendList(ctx context.Context, leagueSeason int, leagueID string, games int) ([]byte, bool, error) {
+	key, err := listKey(leagueSeason, leagueID, games)
 	if err != nil {
 		return nil, false, err
 	}
@@ -70,9 +72,9 @@ func (r *Repository) GetTrendList(ctx context.Context, leagueSeason int, leagueI
 	return payload, true, nil
 }
 
-// PutTrendList replaces the league season's saved list.
-func (r *Repository) PutTrendList(ctx context.Context, leagueSeason int, leagueID string, payload []byte) error {
-	key, err := listKey(leagueSeason, leagueID)
+// PutTrendList replaces the league season's saved list for a window.
+func (r *Repository) PutTrendList(ctx context.Context, leagueSeason int, leagueID string, games int, payload []byte) error {
+	key, err := listKey(leagueSeason, leagueID, games)
 	if err != nil {
 		return err
 	}
@@ -89,13 +91,15 @@ func (r *Repository) PutTrendList(ctx context.Context, leagueSeason int, leagueI
 	return nil
 }
 
-// TrendListLeagues returns the leagues with a saved list for the season, sorted.
+// TrendListLeagues returns the leagues with any saved list for the season,
+// sorted. Any JSON object directly in a league's folder counts, so leagues
+// saved under an older key name are still found and rebuilt.
 func (r *Repository) TrendListLeagues(ctx context.Context, leagueSeason int) ([]string, error) {
 	if leagueSeason < 2000 || leagueSeason > 2100 {
 		return nil, fmt.Errorf("league season is invalid")
 	}
 	prefix := keyPrefix + "/" + strconv.Itoa(leagueSeason) + "/"
-	var leagues []string
+	seen := map[string]struct{}{}
 	var token *string
 	for {
 		output, err := r.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
@@ -105,10 +109,10 @@ func (r *Repository) TrendListLeagues(ctx context.Context, leagueSeason int) ([]
 			return nil, fmt.Errorf("list free-agent trend lists in S3: %w", err)
 		}
 		for _, object := range output.Contents {
-			// Only <prefix><league>/latest.json counts; anything else is ignored.
-			league, ok := strings.CutSuffix(strings.TrimPrefix(aws.ToString(object.Key), prefix), "/"+fileName)
-			if ok && safeSegment(league) {
-				leagues = append(leagues, league)
+			// Only <prefix><league>/<file>.json counts; anything else is ignored.
+			league, file, ok := strings.Cut(strings.TrimPrefix(aws.ToString(object.Key), prefix), "/")
+			if ok && safeSegment(league) && safeSegment(file) && strings.HasSuffix(file, ".json") {
+				seen[league] = struct{}{}
 			}
 		}
 		if !aws.ToBool(output.IsTruncated) {
@@ -119,11 +123,15 @@ func (r *Repository) TrendListLeagues(ctx context.Context, leagueSeason int) ([]
 		}
 		token = output.NextContinuationToken
 	}
+	leagues := make([]string, 0, len(seen))
+	for league := range seen {
+		leagues = append(leagues, league)
+	}
 	sort.Strings(leagues)
 	return leagues, nil
 }
 
-func listKey(leagueSeason int, leagueID string) (string, error) {
+func listKey(leagueSeason int, leagueID string, games int) (string, error) {
 	if leagueSeason < 2000 || leagueSeason > 2100 {
 		return "", fmt.Errorf("league season is invalid")
 	}
@@ -131,7 +139,10 @@ func listKey(leagueSeason int, leagueID string) (string, error) {
 	if !safeSegment(leagueID) {
 		return "", fmt.Errorf("league ID is required and cannot contain path separators")
 	}
-	return keyPrefix + "/" + strconv.Itoa(leagueSeason) + "/" + leagueID + "/" + fileName, nil
+	if games < 1 || games > maxGames {
+		return "", fmt.Errorf("games must be between 1 and %d", maxGames)
+	}
+	return keyPrefix + "/" + strconv.Itoa(leagueSeason) + "/" + leagueID + "/games-" + strconv.Itoa(games) + ".json", nil
 }
 
 func safeSegment(value string) bool {

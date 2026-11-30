@@ -72,11 +72,14 @@ type Request struct {
 	Seasons            []int              `json:"seasons,omitempty"`
 	PositionGroups     []string           `json:"position_groups,omitempty"`
 	Limit              int                `json:"limit,omitempty"`
-	MaxAge             int                `json:"max_age,omitempty"`
-	Age                int                `json:"age,omitempty"`
-	AgeOp              string             `json:"age_op,omitempty"`
-	Positions          []string           `json:"positions,omitempty"`
-	PositionMode       string             `json:"position_mode,omitempty"`
+	// Games is the snap-share window for trends and the roster comparison
+	// (3-8); zero uses the default.
+	Games        int      `json:"games,omitempty"`
+	MaxAge       int      `json:"max_age,omitempty"`
+	Age          int      `json:"age,omitempty"`
+	AgeOp        string   `json:"age_op,omitempty"`
+	Positions    []string `json:"positions,omitempty"`
+	PositionMode string   `json:"position_mode,omitempty"`
 	// RecencyWeeks: nil uses the trends default, 0 turns the filter off.
 	RecencyWeeks *int `json:"recency_weeks,omitempty"`
 }
@@ -449,6 +452,7 @@ func (h *Handler) Handle(ctx context.Context, request Request) (Response, error)
 		}
 		result, err := h.rosterComparison.Compare(ctx, rostercomparison.Request{
 			Season: request.Season, LeagueID: string(request.LeagueID), FranchiseID: string(request.FranchiseID),
+			Games: request.Games,
 		})
 		if err != nil {
 			return Response{}, err
@@ -460,6 +464,7 @@ func (h *Handler) Handle(ctx context.Context, request Request) (Response, error)
 		}
 		result, err := h.freeAgentTrends.Analyze(ctx, freeagenttrends.Request{
 			Year: request.Season, LeagueID: string(request.LeagueID), Seasons: request.Seasons, Limit: request.Limit,
+			Games:  request.Games,
 			MaxAge: request.MaxAge, Age: request.Age, AgeOp: request.AgeOp, RecencyWeeks: request.RecencyWeeks,
 			PositionGroups: request.PositionGroups, Positions: request.Positions, PositionMode: request.PositionMode,
 		})

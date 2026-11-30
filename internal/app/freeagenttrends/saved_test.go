@@ -25,35 +25,51 @@ type fakeLists struct {
 	putErr error
 }
 
-func listKeyFor(season int, leagueID string) string { return fmt.Sprintf("%d/%s", season, leagueID) }
+// listKeyFor is "season/league/games".
+func listKeyFor(season int, leagueID string, games int) string {
+	return fmt.Sprintf("%d/%s/%d", season, leagueID, games)
+}
 
-func (f *fakeLists) GetTrendList(_ context.Context, season int, leagueID string) ([]byte, bool, error) {
+// everyWindow is the keys a full rebuild saves, in order.
+func everyWindow(season int, leagueID string) []string {
+	var keys []string
+	for games := MinGames; games <= MaxGames; games++ {
+		keys = append(keys, listKeyFor(season, leagueID, games))
+	}
+	return keys
+}
+
+func (f *fakeLists) GetTrendList(_ context.Context, season int, leagueID string, games int) ([]byte, bool, error) {
 	if f.getErr != nil {
 		return nil, false, f.getErr
 	}
-	payload, ok := f.lists[listKeyFor(season, leagueID)]
+	payload, ok := f.lists[listKeyFor(season, leagueID, games)]
 	return payload, ok, nil
 }
 
-func (f *fakeLists) PutTrendList(_ context.Context, season int, leagueID string, payload []byte) error {
-	f.puts = append(f.puts, listKeyFor(season, leagueID))
+func (f *fakeLists) PutTrendList(_ context.Context, season int, leagueID string, games int, payload []byte) error {
+	f.puts = append(f.puts, listKeyFor(season, leagueID, games))
 	if f.putErr != nil {
 		return f.putErr
 	}
 	if f.lists == nil {
 		f.lists = map[string][]byte{}
 	}
-	f.lists[listKeyFor(season, leagueID)] = payload
+	f.lists[listKeyFor(season, leagueID, games)] = payload
 	return nil
 }
 
 func (f *fakeLists) TrendListLeagues(_ context.Context, season int) ([]string, error) {
 	var leagues []string
 	for key := range f.lists {
-		if league, ok := strings.CutPrefix(key, fmt.Sprintf("%d/", season)); ok {
-			leagues = append(leagues, league)
+		if rest, ok := strings.CutPrefix(key, fmt.Sprintf("%d/", season)); ok {
+			league, _, _ := strings.Cut(rest, "/")
+			if !slices.Contains(leagues, league) {
+				leagues = append(leagues, league)
+			}
 		}
 	}
+	slices.Sort(leagues)
 	return leagues, nil
 }
 
@@ -121,14 +137,14 @@ func TestAnalyzeSavesThenReadsTheList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Saved || calls != 1 || !slices.Equal(lists.puts, []string{"2026/79286"}) {
+	if first.Saved || calls != 1 || !slices.Equal(lists.puts, everyWindow(2026, "79286")) {
 		t.Fatalf("first request: saved = %v, MFL calls = %d, puts = %v", first.Saved, calls, lists.puts)
 	}
 	second, err := service.Analyze(context.Background(), request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !second.Saved || calls != 1 || len(lists.puts) != 1 {
+	if !second.Saved || calls != 1 || len(lists.puts) != 6 {
 		t.Fatalf("second request: saved = %v, MFL calls = %d, puts = %v", second.Saved, calls, lists.puts)
 	}
 	if !second.ListBuiltAt.Equal(savedNow) || len(second.Trends) != 2 || second.ResolvedPlayers != 2 || second.Config.RecentGames != first.Config.RecentGames {
@@ -141,7 +157,7 @@ func TestAnalyzeSavesThenReadsTheList(t *testing.T) {
 
 func TestAnalyzeRebuildsUnusableSavedLists(t *testing.T) {
 	current := func(mutate func(*SavedList)) []byte {
-		list := SavedList{Version: savedListVersion, BuiltAt: savedNow.Add(-time.Hour), LeagueID: "79286", LeagueSeason: 2026}
+		list := SavedList{Version: savedListVersion, BuiltAt: savedNow.Add(-time.Hour), LeagueID: "79286", LeagueSeason: 2026, Games: 3}
 		mutate(&list)
 		payload, _ := json.Marshal(list)
 		return payload
@@ -158,6 +174,7 @@ func TestAnalyzeRebuildsUnusableSavedLists(t *testing.T) {
 		{"snapshot check failing keeps the list", current(func(*SavedList) {}), fakeClock{err: errors.New("S3 down")}, nil, false},
 		{"old version", current(func(l *SavedList) { l.Version = 0 }), fakeClock{}, nil, true},
 		{"another league's list", current(func(l *SavedList) { l.LeagueID = "11111" }), fakeClock{}, nil, true},
+		{"another window's list", current(func(l *SavedList) { l.Games = 5 }), fakeClock{}, nil, true},
 		{"corrupt", []byte("{not json"), fakeClock{}, nil, true},
 		{"unreadable", nil, fakeClock{}, errors.New("access denied"), true},
 	}
@@ -165,7 +182,7 @@ func TestAnalyzeRebuildsUnusableSavedLists(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			lists := &fakeLists{getErr: test.getErr, lists: map[string][]byte{}}
 			if test.payload != nil {
-				lists.lists["2026/79286"] = test.payload
+				lists.lists["2026/79286/3"] = test.payload
 			}
 			calls := 0
 			result, err := savedService(lists, test.clock, &calls).Analyze(context.Background(), Request{Year: 2026, LeagueID: "79286"})
@@ -202,7 +219,7 @@ func TestAnalyzeBuildsNonDefaultRequestsWithoutSaving(t *testing.T) {
 	calls := 0
 	if _, err := savedService(lists, nil, &calls).Analyze(context.Background(), Request{
 		Year: 2026, LeagueID: "79286", Seasons: []int{2026, 2024, 2025}, RecencyWeeks: weeks(DefaultRecencyWeeks),
-	}); err != nil || len(lists.puts) != 1 {
+	}); err != nil || len(lists.puts) != 6 {
 		t.Fatalf("explicit defaults: puts = %v, err = %v", lists.puts, err)
 	}
 }
@@ -218,7 +235,7 @@ func TestAnalyzeStillAnswersWhenTheSaveFails(t *testing.T) {
 
 func TestRebuildForSnapSeason(t *testing.T) {
 	lists := &fakeLists{lists: map[string][]byte{
-		"2024/1": {1}, "2025/79286": {1}, "2026/79286": {1}, "2026/bad": {1}, "2027/2": {1}, "2028/3": {1},
+		"2024/1/3": {1}, "2025/79286/3": {1}, "2026/79286/3": {1}, "2026/bad/3": {1}, "2027/2/3": {1}, "2028/3/3": {1},
 	}}
 	calls := 0
 	service := savedService(lists, nil, &calls)
@@ -236,8 +253,10 @@ func TestRebuildForSnapSeason(t *testing.T) {
 	if want := []string{"2025/79286", "2026/79286", "2027/2"}; !slices.Equal(rebuilt, want) {
 		t.Fatalf("rebuilt = %v, want %v", rebuilt, want)
 	}
-	if lists.lists["2026/79286"][0] != '{' {
-		t.Fatal("2026/79286 was not rewritten")
+	for _, key := range everyWindow(2026, "79286") {
+		if payload := lists.lists[key]; len(payload) == 0 || payload[0] != '{' {
+			t.Fatalf("%s was not rewritten", key)
+		}
 	}
 
 	if rebuilt, err := (Service{}).RebuildForSnapSeason(context.Background(), 2025); rebuilt != nil || err != nil {
@@ -409,7 +428,7 @@ func TestAnalyzeRebuildsWhenSnapDataChanged(t *testing.T) {
 
 	analyze()
 	var saved SavedList
-	if err := json.Unmarshal(lists.lists["2026/79286"], &saved); err != nil {
+	if err := json.Unmarshal(lists.lists["2026/79286/3"], &saved); err != nil {
 		t.Fatal(err)
 	}
 	if want := map[int]string{2025: "v1", 2026: "w1"}; !maps.Equal(saved.SnapVersions, want) {
@@ -452,9 +471,9 @@ func TestBuildFailsWhenSnapVersionsCannotBeRead(t *testing.T) {
 
 func TestRebuildReportsAFailedSave(t *testing.T) {
 	calls := 0
-	lists := &fakeLists{putErr: errors.New("access denied"), lists: map[string][]byte{"2026/79286": {1}}}
+	lists := &fakeLists{putErr: errors.New("access denied"), lists: map[string][]byte{"2026/79286/3": {1}}}
 	service := savedService(lists, nil, &calls)
-	if _, err := service.Rebuild(context.Background(), 2026, "79286"); err == nil || !strings.Contains(err.Error(), "save free-agent trend list: access denied") {
+	if _, err := service.Rebuild(context.Background(), 2026, "79286"); err == nil || !strings.Contains(err.Error(), "save 3-game free-agent trend list: access denied") {
 		t.Fatalf("Rebuild err = %v", err)
 	}
 	rebuilt, err := service.RebuildForSnapSeason(context.Background(), 2026)

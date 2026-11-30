@@ -26,14 +26,46 @@ const (
 	maxLimit     = 50
 	queryBatch   = 100
 
+	// MinGames through MaxGames are the snap-share windows a request may ask
+	// for: the last N games compared with the N before them. Every one is
+	// saved, so each loads from S3.
+	MinGames     = 3
+	MaxGames     = 8
+	DefaultGames = 3
+
 	// DefaultRecencyWeeks is how many of the most recent NFL regular-season
-	// weeks a free agent's recent games must fall within.
-	DefaultRecencyWeeks = 6
-	maxRecencyWeeks     = 18
-	// recentGames matches the usage model's default recent window, which this
-	// service does not override.
-	recentGames = 3
+	// weeks a free agent's recent games must fall within at DefaultGames.
+	DefaultRecencyWeeks = DefaultGames + recencySlackWeeks
+	// recencySlackWeeks is how many weeks beyond N the last N games may span,
+	// for byes and missed games.
+	recencySlackWeeks = 3
+	maxRecencyWeeks   = 18
 )
+
+// NormalizedGames returns the requested window, DefaultGames for zero, or an
+// error outside MinGames through MaxGames.
+func NormalizedGames(games int) (int, error) {
+	if games == 0 {
+		return DefaultGames, nil
+	}
+	if games < MinGames || games > MaxGames {
+		return 0, fmt.Errorf("games must be between %d and %d", MinGames, MaxGames)
+	}
+	return games, nil
+}
+
+// UsageConfig is the usage model config for an N-game window: the last N
+// games against the N before them, with a rise confirmed by two-thirds of the
+// recent games, rounded up (2 of 3, 6 of 8).
+func UsageConfig(games int) usage.Config {
+	return usage.Config{BaselineGames: games, RecentGames: games, MinimumConfirmingGames: (2*games + 2) / 3}
+}
+
+// RecencyWeeksFor is the default recency window for an N-game window: the
+// last N games must fall within the last N+3 NFL regular-season weeks.
+func RecencyWeeksFor(games int) int {
+	return games + recencySlackWeeks
+}
 
 type FreeAgentSource interface {
 	DefensiveFreeAgents(context.Context, int, string) ([]mflsync.DefensiveFreeAgent, error)
@@ -45,11 +77,12 @@ type SeasonScoreSource interface {
 	DefensiveSeasonScores(context.Context, int, string) ([]mflsync.SeasonScore, error)
 }
 
-// ListStore keeps each league season's saved rising list as one JSON object.
+// ListStore keeps one saved rising list per league season and snap-share
+// window, each as one JSON object.
 type ListStore interface {
 	// GetTrendList returns the saved list; ok is false when none is saved.
-	GetTrendList(ctx context.Context, leagueSeason int, leagueID string) (payload []byte, ok bool, err error)
-	PutTrendList(ctx context.Context, leagueSeason int, leagueID string, payload []byte) error
+	GetTrendList(ctx context.Context, leagueSeason int, leagueID string, games int) (payload []byte, ok bool, err error)
+	PutTrendList(ctx context.Context, leagueSeason int, leagueID string, games int, payload []byte) error
 	// TrendListLeagues lists the leagues with a saved list for the season.
 	TrendListLeagues(ctx context.Context, leagueSeason int) ([]string, error)
 }
@@ -88,6 +121,9 @@ type Request struct {
 	LeagueID string
 	Seasons  []int
 	Limit    int
+	// Games is the snap-share window, MinGames through MaxGames; zero is
+	// DefaultGames.
+	Games int
 	// MaxAge, when positive, keeps only players younger than MaxAge today. It
 	// is shorthand for Age: MaxAge, AgeOp: AgeLessThan.
 	MaxAge int
@@ -96,9 +132,9 @@ type Request struct {
 	// Players without a known birthdate are always kept, with an unknown age.
 	Age   int
 	AgeOp string
-	// RecencyWeeks keeps only players whose last three regular-season games
+	// RecencyWeeks keeps only players whose last Games regular-season games
 	// all fall within the most recent RecencyWeeks NFL regular-season weeks
-	// played. Nil uses DefaultRecencyWeeks; zero disables the filter.
+	// played. Nil uses RecencyWeeksFor(Games); zero disables the filter.
 	RecencyWeeks *int
 	// PositionGroups keeps only players in these groups (DL, LB, DB). Empty
 	// keeps all three.
@@ -131,6 +167,8 @@ type Result struct {
 	ResolvedPlayers           int      `json:"resolved_players"`
 	PlayersWithSnapData       int      `json:"players_with_snap_data"`
 	UnresolvedMFLPlayerIDs    []string `json:"unresolved_mfl_player_ids,omitempty"`
+	// Games is the snap-share window the trends use.
+	Games int `json:"games"`
 	// ExcludedByAge counts rising players the age filter removed.
 	ExcludedByAge int `json:"excluded_by_age"`
 	// ExcludedByRecency counts players whose recent games fall outside the
@@ -180,15 +218,17 @@ type SeasonPoints struct {
 
 // savedListVersion changes when SavedList's shape does; a saved list with
 // another version is rebuilt rather than read.
-const savedListVersion = 2
+const savedListVersion = 3
 
 // SavedList is every rising, recently active defensive free agent for one
-// league season, before any age, position or limit filter.
+// league season and snap-share window, before any age, position or limit
+// filter.
 type SavedList struct {
 	Version      int       `json:"version"`
 	BuiltAt      time.Time `json:"built_at"`
 	LeagueID     string    `json:"league_id"`
 	LeagueSeason int       `json:"league_season"`
+	Games        int       `json:"games"`
 	SnapSeasons  []int     `json:"snap_seasons"`
 	// SnapVersions is each snap season's dataset version, read before the
 	// facts; a list whose versions no longer match the store is out of date.
@@ -261,7 +301,11 @@ func (s Service) Analyze(ctx context.Context, request Request) (Result, error) {
 	if len(seasons) == 0 || len(seasons) > 10 {
 		return Result{}, fmt.Errorf("between one and ten snap seasons are required")
 	}
-	recencyWeeks := DefaultRecencyWeeks
+	games, err := NormalizedGames(request.Games)
+	if err != nil {
+		return Result{}, err
+	}
+	recencyWeeks := RecencyWeeksFor(games)
 	if request.RecencyWeeks != nil {
 		recencyWeeks = *request.RecencyWeeks
 	}
@@ -276,57 +320,65 @@ func (s Service) Analyze(ctx context.Context, request Request) (Result, error) {
 		return Result{}, err
 	}
 
-	// Only the default build is saved; any other seasons or recency window is
-	// built for this request alone.
-	if s.Lists == nil || recencyWeeks != DefaultRecencyWeeks || !slices.Equal(seasons, normalizedSeasons(request.Year, nil)) {
-		list, err := s.build(ctx, request.Year, request.LeagueID, seasons, recencyWeeks)
+	// Only the default seasons and each window's default recency are saved;
+	// anything else is built for this request alone.
+	if s.Lists == nil || recencyWeeks != RecencyWeeksFor(games) || !slices.Equal(seasons, normalizedSeasons(request.Year, nil)) {
+		list, err := s.build(ctx, request.Year, request.LeagueID, seasons, games, recencyWeeks)
 		if err != nil {
 			return Result{}, err
 		}
 		return s.filter(list, chosen, false), nil
 	}
-	if list, ok := s.savedList(ctx, request.Year, request.LeagueID); ok {
+	if list, ok := s.savedList(ctx, request.Year, request.LeagueID, games); ok {
 		return s.filter(list, chosen, true), nil
 	}
-	list, err := s.build(ctx, request.Year, request.LeagueID, seasons, DefaultRecencyWeeks)
+	// One missing or out-of-date window rebuilds them all: the data load is
+	// the slow part and is shared.
+	lists, err := s.buildAll(ctx, request.Year, request.LeagueID)
 	if err != nil {
 		return Result{}, err
 	}
-	// The request is answered from the fresh build even if saving it fails.
-	if err := s.save(ctx, list); err != nil {
-		slog.WarnContext(ctx, "save free-agent trend list", "league_season", request.Year, "league_id", request.LeagueID, "error", err)
+	// The request is answered from the fresh build even if saving fails.
+	if err := s.saveAll(ctx, lists); err != nil {
+		slog.WarnContext(ctx, "save free-agent trend lists", "league_season", request.Year, "league_id", request.LeagueID, "error", err)
 	}
-	return s.filter(list, chosen, false), nil
+	return s.filter(lists[games-MinGames], chosen, false), nil
 }
 
-// Rebuild builds the default rising list for a league season and saves it. A
-// failed save is an error: the saved list is still the old one.
+// Rebuild builds and saves a league season's rising list for every window,
+// MinGames through MaxGames, and returns the DefaultGames list. A failed save
+// is an error: that window's saved list is still the old one.
 func (s Service) Rebuild(ctx context.Context, year int, leagueID string) (SavedList, error) {
 	if s.FreeAgents == nil || s.Identities == nil || s.Snaps == nil || s.Schedule == nil {
 		return SavedList{}, fmt.Errorf("free-agent source, identity resolver, snap repository, and NFL schedule are required")
 	}
-	list, err := s.build(ctx, year, leagueID, normalizedSeasons(year, nil), DefaultRecencyWeeks)
+	lists, err := s.buildAll(ctx, year, leagueID)
 	if err != nil {
 		return SavedList{}, err
 	}
-	if err := s.save(ctx, list); err != nil {
+	if err := s.saveAll(ctx, lists); err != nil {
 		return SavedList{}, err
 	}
-	return list, nil
+	return lists[DefaultGames-MinGames], nil
 }
 
-func (s Service) save(ctx context.Context, list SavedList) error {
+// saveAll saves every list; one failure does not stop the others.
+func (s Service) saveAll(ctx context.Context, lists []SavedList) error {
 	if s.Lists == nil {
 		return nil
 	}
-	payload, err := json.Marshal(list)
-	if err != nil {
-		return fmt.Errorf("encode free-agent trend list: %w", err)
+	var failures []error
+	for _, list := range lists {
+		payload, err := json.Marshal(list)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("encode %d-game free-agent trend list: %w", list.Games, err))
+			continue
+		}
+		if err := s.Lists.PutTrendList(ctx, list.LeagueSeason, list.LeagueID, list.Games, payload); err != nil {
+			failures = append(failures, fmt.Errorf("save %d-game free-agent trend list: %w", list.Games, err))
+		}
 	}
-	if err := s.Lists.PutTrendList(ctx, list.LeagueSeason, list.LeagueID, payload); err != nil {
-		return fmt.Errorf("save free-agent trend list: %w", err)
-	}
-	return nil
+	return errors.Join(failures...)
 }
 
 // RebuildForSnapSeason rebuilds every saved list whose default snap seasons
@@ -362,7 +414,7 @@ func (s Service) RebuildForSnapSeason(ctx context.Context, snapSeason int) ([]st
 // built without MFL's scores.
 func (s Service) SeasonPoints(ctx context.Context, year int, leagueID string) (points map[player.ID]SeasonPoints, available bool, err error) {
 	if s.Lists != nil {
-		if list, ok := s.savedList(ctx, year, leagueID); ok {
+		if list, ok := s.savedList(ctx, year, leagueID, DefaultGames); ok {
 			return list.SeasonPoints, list.PointsAvailable, nil
 		}
 	}
@@ -373,11 +425,12 @@ func (s Service) SeasonPoints(ctx context.Context, year int, leagueID string) (p
 	return list.SeasonPoints, list.PointsAvailable, nil
 }
 
-// savedList returns the saved list when it exists, decodes, has the current
-// version and is no older than the league's newest snapshot. Read problems
-// are logged and treated as a missing list, so the caller rebuilds.
-func (s Service) savedList(ctx context.Context, year int, leagueID string) (SavedList, bool) {
-	payload, ok, err := s.Lists.GetTrendList(ctx, year, leagueID)
+// savedList returns the saved list for a window when it exists, decodes, has
+// the current version and is no older than the league's newest snapshot.
+// Read problems are logged and treated as a missing list, so the caller
+// rebuilds.
+func (s Service) savedList(ctx context.Context, year int, leagueID string, games int) (SavedList, bool) {
+	payload, ok, err := s.Lists.GetTrendList(ctx, year, leagueID, games)
 	if err != nil {
 		slog.WarnContext(ctx, "read saved free-agent trend list", "league_season", year, "league_id", leagueID, "error", err)
 		return SavedList{}, false
@@ -390,7 +443,7 @@ func (s Service) savedList(ctx context.Context, year int, leagueID string) (Save
 		slog.WarnContext(ctx, "decode saved free-agent trend list", "league_season", year, "league_id", leagueID, "error", err)
 		return SavedList{}, false
 	}
-	if list.Version != savedListVersion || list.LeagueSeason != year || list.LeagueID != leagueID {
+	if list.Version != savedListVersion || list.LeagueSeason != year || list.LeagueID != leagueID || list.Games != games {
 		return SavedList{}, false
 	}
 	// When a freshness check itself fails, the list is still served: it is at
@@ -430,9 +483,55 @@ func (s Service) snapVersions(ctx context.Context, seasons []int) (map[int]strin
 	return versions, nil
 }
 
-// build runs the full pipeline: MFL free agents, identities, snap facts, the
-// recency window and the usage model. It keeps every rising player.
-func (s Service) build(ctx context.Context, year int, leagueID string, seasons []int, recencyWeeks int) (SavedList, error) {
+// pool is the data a rising list is built from, loaded once and shared by
+// every window.
+type pool struct {
+	builtAt            time.Time
+	year               int
+	leagueID           string
+	seasons            []int
+	snapVersions       map[int]string
+	available          int
+	modelPlayers       []usage.Player
+	birthDates, mflIDs map[player.ID]string
+	unresolved         []string
+	facts              []history.PlayerGameSnaps
+	observations       []usage.Observation
+	withSnaps          int
+	pfrIDs             map[player.ID]string
+	seasonPoints       map[player.ID]SeasonPoints
+	pointsAvailable    bool
+}
+
+// build loads the data and builds one window's rising list.
+func (s Service) build(ctx context.Context, year int, leagueID string, seasons []int, games, recencyWeeks int) (SavedList, error) {
+	data, err := s.load(ctx, year, leagueID, seasons)
+	if err != nil {
+		return SavedList{}, err
+	}
+	return s.analyze(ctx, data, games, recencyWeeks)
+}
+
+// buildAll loads the data once and builds the default-seasons list for every
+// window, MinGames through MaxGames, in that order.
+func (s Service) buildAll(ctx context.Context, year int, leagueID string) ([]SavedList, error) {
+	data, err := s.load(ctx, year, leagueID, normalizedSeasons(year, nil))
+	if err != nil {
+		return nil, err
+	}
+	lists := make([]SavedList, 0, MaxGames-MinGames+1)
+	for games := MinGames; games <= MaxGames; games++ {
+		list, err := s.analyze(ctx, data, games, RecencyWeeksFor(games))
+		if err != nil {
+			return nil, err
+		}
+		lists = append(lists, list)
+	}
+	return lists, nil
+}
+
+// load gathers MFL free agents, identities, snap facts and season points.
+func (s Service) load(ctx context.Context, year int, leagueID string, seasons []int) (pool, error) {
 	builtAt := s.now().UTC()
 	// Versions are read before the facts, so data synced mid-build leaves the
 	// list marked out of date rather than looking current.
@@ -440,12 +539,12 @@ func (s Service) build(ctx context.Context, year int, leagueID string, seasons [
 	if s.SnapVersions != nil {
 		var err error
 		if snapVersions, err = s.snapVersions(ctx, seasons); err != nil {
-			return SavedList{}, err
+			return pool{}, err
 		}
 	}
 	available, err := s.FreeAgents.DefensiveFreeAgents(ctx, year, leagueID)
 	if err != nil {
-		return SavedList{}, fmt.Errorf("load MFL defensive free agents: %w", err)
+		return pool{}, fmt.Errorf("load MFL defensive free agents: %w", err)
 	}
 	externalIDs := make([]player.ExternalID, 0, len(available))
 	for _, candidate := range available {
@@ -453,7 +552,7 @@ func (s Service) build(ctx context.Context, year int, leagueID string, seasons [
 	}
 	profiles, err := s.Identities.ResolvePlayers(ctx, externalIDs)
 	if err != nil {
-		return SavedList{}, fmt.Errorf("resolve MFL defensive free agents: %w", err)
+		return pool{}, fmt.Errorf("resolve MFL defensive free agents: %w", err)
 	}
 
 	modelPlayers := make([]usage.Player, 0, len(profiles))
@@ -482,7 +581,7 @@ func (s Service) build(ctx context.Context, year int, leagueID string, seasons [
 	}
 	sort.Strings(unresolved)
 	if len(modelPlayers) == 0 {
-		return SavedList{}, fmt.Errorf("no MFL defensive free agents resolved to canonical players")
+		return pool{}, fmt.Errorf("no MFL defensive free agents resolved to canonical players")
 	}
 
 	var facts []history.PlayerGameSnaps
@@ -492,24 +591,13 @@ func (s Service) build(ctx context.Context, year int, leagueID string, seasons [
 			PlayerIDs: playerIDs[start:end], Seasons: seasons, PositionGroups: defensivePositionGroups,
 		})
 		if err != nil {
-			return SavedList{}, fmt.Errorf("load defensive snap facts: %w", err)
+			return pool{}, fmt.Errorf("load defensive snap facts: %w", err)
 		}
 		facts = append(facts, batch...)
 	}
 	withSnaps := make(map[string]struct{})
 	for _, fact := range facts {
 		withSnaps[string(fact.PlayerID)] = struct{}{}
-	}
-	// Recency filters the output, not the model input: the model always gets
-	// the full pool, so its config and method are reported as usual.
-	var window *RecencyWindow
-	stale := map[player.ID]struct{}{}
-	if recencyWeeks > 0 {
-		window, err = s.recencyWindow(ctx, year, recencyWeeks)
-		if err != nil {
-			return SavedList{}, err
-		}
-		stale = staleByRecency(facts, *window)
 	}
 	observations := make([]usage.Observation, 0, len(facts))
 	for _, fact := range facts {
@@ -520,14 +608,36 @@ func (s Service) build(ctx context.Context, year int, leagueID string, seasons [
 			DefenseSnapPct: fact.DefenseSnapPct,
 		})
 	}
+	seasonPoints, pointsAvailable := s.seasonPoints(ctx, year, leagueID)
+	return pool{
+		builtAt: builtAt, year: year, leagueID: leagueID, seasons: seasons, snapVersions: snapVersions,
+		available: len(available), modelPlayers: modelPlayers, birthDates: birthDates, mflIDs: mflIDs,
+		unresolved: unresolved, facts: facts, observations: observations, withSnaps: len(withSnaps),
+		pfrIDs: LatestPFRPlayerIDs(facts), seasonPoints: seasonPoints, pointsAvailable: pointsAvailable,
+	}, nil
+}
+
+// analyze runs the recency window and the usage model for one snap-share
+// window over loaded data. It keeps every rising player.
+func (s Service) analyze(ctx context.Context, data pool, games, recencyWeeks int) (SavedList, error) {
+	// Recency filters the output, not the model input: the model always gets
+	// the full pool, so its config and method are reported as usual.
+	var window *RecencyWindow
+	stale := map[player.ID]struct{}{}
+	if recencyWeeks > 0 {
+		var err error
+		window, err = s.recencyWindow(ctx, data.year, recencyWeeks)
+		if err != nil {
+			return SavedList{}, err
+		}
+		stale = staleByRecency(data.facts, *window, games)
+	}
 	// Ages are left to the filter, which computes them on the day of reading;
 	// the model's age filter is unused so every rising player is kept.
-	report, err := usage.Analyze(usage.Input{Players: modelPlayers, Observations: observations})
+	report, err := usage.Analyze(usage.Input{Players: data.modelPlayers, Observations: data.observations, Config: UsageConfig(games)})
 	if err != nil {
 		return SavedList{}, fmt.Errorf("analyze defensive snap trends: %w", err)
 	}
-	pfrIDs := LatestPFRPlayerIDs(facts)
-	seasonPoints, pointsAvailable := s.seasonPoints(ctx, year, leagueID)
 	rising := make([]SavedTrend, 0)
 	for _, trend := range report.Trends {
 		if trend.Signal != usage.SignalRising {
@@ -537,22 +647,23 @@ func (s Service) build(ctx context.Context, year int, leagueID string, seasons [
 		if _, ok := stale[id]; ok {
 			continue
 		}
-		saved := SavedTrend{Trend: Trend{PlayerTrend: trend, PFRPlayerID: pfrIDs[id], MFLPlayerID: mflIDs[id]}, BirthDate: birthDates[id]}
-		if pointsAvailable {
-			points := seasonPoints[id] // zero when MFL has not scored him
+		saved := SavedTrend{Trend: Trend{PlayerTrend: trend, PFRPlayerID: data.pfrIDs[id], MFLPlayerID: data.mflIDs[id]}, BirthDate: data.birthDates[id]}
+		if data.pointsAvailable {
+			points := data.seasonPoints[id] // zero when MFL has not scored him
 			points.MFLPlayerID = ""
 			saved.SeasonPoints = &points
 		}
 		rising = append(rising, saved)
 	}
 	return SavedList{
-		Version: savedListVersion, BuiltAt: builtAt,
-		LeagueID: leagueID, LeagueSeason: year, SnapSeasons: seasons, SnapVersions: snapVersions,
-		AvailableDefensivePlayers: len(available), ResolvedPlayers: len(modelPlayers),
-		PlayersWithSnapData: len(withSnaps), UnresolvedMFLPlayerIDs: unresolved,
+		Version: savedListVersion, BuiltAt: data.builtAt,
+		LeagueID: data.leagueID, LeagueSeason: data.year, Games: games,
+		SnapSeasons: data.seasons, SnapVersions: data.snapVersions,
+		AvailableDefensivePlayers: data.available, ResolvedPlayers: len(data.modelPlayers),
+		PlayersWithSnapData: data.withSnaps, UnresolvedMFLPlayerIDs: data.unresolved,
 		ExcludedByRecency: len(stale), RecencyWindow: window,
 		Method: report.Method, Config: report.Config, Trends: rising,
-		PointsAvailable: pointsAvailable, SeasonPoints: seasonPoints,
+		PointsAvailable: data.pointsAvailable, SeasonPoints: data.seasonPoints,
 	}, nil
 }
 
@@ -598,6 +709,7 @@ func (s Service) filter(list SavedList, chosen filters, saved bool) Result {
 		LeagueID: list.LeagueID, LeagueSeason: list.LeagueSeason, SnapSeasons: list.SnapSeasons,
 		AvailableDefensivePlayers: list.AvailableDefensivePlayers, ResolvedPlayers: list.ResolvedPlayers,
 		PlayersWithSnapData: list.PlayersWithSnapData, UnresolvedMFLPlayerIDs: list.UnresolvedMFLPlayerIDs,
+		Games:             list.Games,
 		ExcludedByRecency: list.ExcludedByRecency, RecencyWindow: list.RecencyWindow,
 		AgeFilter: chosen.age, PositionGroups: chosen.groups.list(),
 		ListBuiltAt: list.BuiltAt, Saved: saved, PointsAvailable: list.PointsAvailable,
@@ -842,21 +954,21 @@ func (s Service) recencyWindow(ctx context.Context, year, weeks int) (*RecencyWi
 	return &RecencyWindow{Weeks: weeks, FromSeason: oldest.season, FromWeek: oldest.week}, nil
 }
 
-// staleByRecency returns players whose last three regular-season games are
+// staleByRecency returns players whose last `games` regular-season games are
 // not all within the window. Players with no regular-season games are left
 // for the model, which reports them as lacking data.
-func staleByRecency(facts []history.PlayerGameSnaps, window RecencyWindow) map[player.ID]struct{} {
-	games := make(map[player.ID][]seasonWeek)
+func staleByRecency(facts []history.PlayerGameSnaps, window RecencyWindow, games int) map[player.ID]struct{} {
+	byPlayer := make(map[player.ID][]seasonWeek)
 	for _, fact := range facts {
 		if history.IsRegularSeasonGameType(fact.GameType) {
-			games[fact.PlayerID] = append(games[fact.PlayerID], seasonWeek{fact.Season, fact.Week})
+			byPlayer[fact.PlayerID] = append(byPlayer[fact.PlayerID], seasonWeek{fact.Season, fact.Week})
 		}
 	}
 	from := seasonWeek{window.FromSeason, window.FromWeek}
 	stale := make(map[player.ID]struct{})
-	for id, played := range games {
+	for id, played := range byPlayer {
 		sort.Slice(played, func(i, j int) bool { return played[j].before(played[i]) })
-		for _, game := range played[:min(recentGames, len(played))] {
+		for _, game := range played[:min(games, len(played))] {
 			if game.before(from) {
 				stale[id] = struct{}{}
 				break

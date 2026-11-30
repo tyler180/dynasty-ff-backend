@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-lambda-go/events"
@@ -463,6 +464,55 @@ func equalIntPointers(left, right *int) bool {
 		return left == right
 	}
 	return *left == *right
+}
+
+func TestHTTPHandlerParsesGamesWindow(t *testing.T) {
+	tests := []struct {
+		name       string
+		value      string
+		wantStatus int
+		want       int
+	}{
+		{"omitted uses the default", "", 200, 0},
+		{"lowest", "3", 200, 3},
+		{"highest", "8", 200, 8},
+		{"too few", "2", 400, 0},
+		{"too many", "9", 400, 0},
+		{"not a number", "five", 400, 0},
+	}
+	endpoints := map[string]map[string]string{
+		"/v1/free-agents/defensive-trends": {"season": "2026", "league_id": "79286"},
+		"/v1/roster/defensive-comparison":  {"season": "2026", "league_id": "79286", "franchise_id": "0005"},
+	}
+	for path, base := range endpoints {
+		for _, test := range tests {
+			t.Run(path+" "+test.name, func(t *testing.T) {
+				actions := &recordingActionHandler{result: Response{Status: "ok"}}
+				handler, err := NewHTTPHandler(actions)
+				if err != nil {
+					t.Fatal(err)
+				}
+				event := httpEvent("GET", path)
+				event.QueryStringParameters = map[string]string{}
+				for key, value := range base {
+					event.QueryStringParameters[key] = value
+				}
+				if test.value != "" {
+					event.QueryStringParameters["games"] = test.value
+				}
+				response := handler.Handle(context.Background(), event)
+				if response.StatusCode != test.wantStatus {
+					t.Fatalf("status = %d, want %d (body %s)", response.StatusCode, test.wantStatus, response.Body)
+				}
+				if test.wantStatus == 400 && !strings.Contains(response.Body, "games must be between 3 and 8") {
+					t.Fatalf("body = %s", response.Body)
+				}
+				if test.wantStatus == 200 && actions.request.Games != test.want {
+					t.Fatalf("games = %d, want %d", actions.request.Games, test.want)
+				}
+			})
+		}
+	}
 }
 
 func TestHTTPHandlerParsesDefensiveRosterComparison(t *testing.T) {

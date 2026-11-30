@@ -117,6 +117,47 @@ func compare(t *testing.T, service Service) Result {
 	return result
 }
 
+func TestCompareUsesTheRequestedWindow(t *testing.T) {
+	service, _, _ := testService()
+	request := Request{Season: 2026, LeagueID: "79286", FranchiseID: "0005"}
+
+	defaulted, err := service.Compare(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if defaulted.Games != 3 || defaulted.Config.RecentGames != 3 || defaulted.Config.MinimumConfirmingGames != 2 {
+		t.Fatalf("default games = %d, config = %+v", defaulted.Games, defaulted.Config)
+	}
+
+	// Six games of data cover 3 vs 3 but not 4 vs 4.
+	request.Games = 4
+	four, err := service.Compare(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if four.Games != 4 || four.Config.BaselineGames != 4 || four.Config.RecentGames != 4 || four.Config.MinimumConfirmingGames != 3 {
+		t.Fatalf("games = %d, config = %+v", four.Games, four.Config)
+	}
+	signals := func(result Result) map[string]string {
+		bySignal := map[string]string{}
+		for _, rostered := range result.Players {
+			bySignal[rostered.PlayerID] = rostered.Signal
+		}
+		return bySignal
+	}
+	if got := signals(defaulted)["lb-active"]; got != "rising" {
+		t.Fatalf("3-game signal = %q, want rising", got)
+	}
+	if got := signals(four)["lb-active"]; got != "insufficient_data" {
+		t.Fatalf("4-game signal = %q, want insufficient_data", got)
+	}
+
+	request.Games = 9
+	if _, err := service.Compare(context.Background(), request); err == nil || !strings.Contains(err.Error(), "games must be between 3 and 8") {
+		t.Fatalf("games 9 err = %v", err)
+	}
+}
+
 func TestCompareReportsEveryRosteredDefender(t *testing.T) {
 	service, snapshots, snaps := testService()
 	result := compare(t, service)
