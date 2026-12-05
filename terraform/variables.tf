@@ -126,29 +126,35 @@ variable "api_access_log_retention_days" {
 variable "username" {
   sensitive = true
   type      = string
+  default   = null
 }
 
 variable "password" {
   sensitive = true
   type      = string
+  default   = null
 }
 
 variable "api_key" {
   sensitive = true
   type      = string
+  default   = null
 }
 
 variable "fantasypros_api_key" {
   sensitive = true
   type      = string
+  default   = null
 }
 
 variable "league_id" {
-  type = string
+  type    = string
+  default = null
 }
 
 variable "franchise_id" {
-  type = string
+  type    = string
+  default = null
 }
 
 variable "league_year" {
